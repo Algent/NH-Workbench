@@ -441,6 +441,8 @@ def test_spark_overview_and_tabs(window, monkeypatch):
 
 
 def test_spark_metrics_and_health_report(window, monkeypatch):
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtGui import QHelpEvent
     from test_spark import START, gtnh_profile, health_bytes, metrics_bytes
 
     from nh_workbench import spark
@@ -460,6 +462,9 @@ def test_spark_metrics_and_health_report(window, monkeypatch):
         assert "lowest 12.0 28m00s before the profile" in tps.detail.text()
         assert sw.cards["tick"].spark.log and sw.cards["tick"].spark.second is not None
         assert "players 2" in sw.cards["world"].spark.tip(START)
+        assert sw.ink() is sw.ink()  # made once: tables ask for it for every cell
+        line = sw.cards["cpu"].spark  # its own tooltip, not the card's (the CPU model)
+        assert line.event(QHelpEvent(QEvent.Type.ToolTip, QPoint(60, 10), QPoint(60, 10)))
         assert sw.tabs.isTabVisible(sw.tab_keys.index("calls")) and sw.timeline.isVisibleTo(sw)
         sw.grab()  # paints without errors
         model = sw.tree.model()
