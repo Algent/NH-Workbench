@@ -1004,10 +1004,10 @@ async def test_tools_tab_spark(sandbox, offline, monkeypatch, tmp_path):
         await pilot.press("s")  # straight to the summary, forgetting the way there
         await pilot.pause()
         assert screen.method is None and screen.history == []
-        cursor_to("101  ")  # a row of the worst minutes
+        cursor_to("2    1m00s")  # a row of the worst minutes
         await pilot.press("enter")
         await pilot.pause()
-        assert screen.windows == [101] and "Only window(s) 101" in screen.text
+        assert screen.windows == [2] and "Only window(s) 2" in screen.text
         await pilot.press("w")
         await pilot.pause()
         assert isinstance(app.screen, MenuScreen)
@@ -1016,7 +1016,7 @@ async def test_tools_tab_spark(sandbox, offline, monkeypatch, tmp_path):
         assert screen.windows is None
         await pilot.press("escape")  # undoes the minute choice
         await pilot.pause()
-        assert screen.windows == [101]
+        assert screen.windows == [2]
 
         await pilot.press("y", "e")
         await pilot.pause()

@@ -427,9 +427,9 @@ def test_spark_overview_and_tabs(window, monkeypatch):
         sw._method_action("helper", True)  # who calls it, in the call tree tab
         assert sw.tabs.currentIndex() == sw.tab_keys.index("calls") and sw.focus == ("helper", True)
         assert sw.tree_title.text().startswith("Who calls Mod.helper")
-        sw.timeline.picked.emit(101)  # a click on the second minute: every tab shows only it
+        sw.timeline.picked.emit(2)  # a click on the second minute: every tab shows only it
         wait_for(lambda: sw.digest.view.whole == 10)
-        assert sw.windows == [101] and sw.all_minutes.isVisible() and "101" in sw.minute.text()
+        assert sw.windows == [2] and sw.all_minutes.isVisible() and "minute 2" in sw.minute.text()
         sw.all_minutes.click()
         wait_for(lambda: sw.digest.view.whole == 20)
         assert sw.windows is None
@@ -444,6 +444,7 @@ def test_spark_metrics_and_health_report(window, monkeypatch):
     from test_spark import START, gtnh_profile, health_bytes, metrics_bytes
 
     from nh_workbench import spark
+    from nh_workbench.gui_spark_widgets import HEAT_ROLE, MOD_ROLE, MUTED_ROLE
 
     profile = spark.parse(gtnh_profile(metrics=metrics_bytes(START - 30 * 60_000, 193, low_tps_at=12)))
     loaded = [(profile, "abc"), (spark.parse_upload(health_bytes()), "hhh")]
@@ -454,16 +455,26 @@ def test_spark_metrics_and_health_report(window, monkeypatch):
         sw.source.setEditText("abc")
         sw.load()
         wait_for(lambda: sw.digest is not None)
-        assert sw.metrics.isVisibleTo(sw) and sw.metrics.shaded == (START, START + 120_000)
-        assert [title for title, _, _ in sw.metrics.charts][:3] == ["TPS", "Tick time (10 s median)", "CPU, the game"]
-        assert sw.tabs.isTabVisible(sw.tab_keys.index("calls"))
-        sw.metrics.grab()  # paints without errors
+        tps = sw.cards["tps"]
+        assert tps.spark.isVisibleTo(sw) and tps.spark.shaded == (START, START + 120_000) and tps.spark.guide == 20
+        assert "lowest 12.0 28m00s before the profile" in tps.detail.text()
+        assert sw.cards["tick"].spark.log and sw.cards["tick"].spark.second is not None
+        assert "players 2" in sw.cards["world"].spark.tip(START)
+        assert sw.tabs.isTabVisible(sw.tab_keys.index("calls")) and sw.timeline.isVisibleTo(sw)
+        sw.grab()  # paints without errors
+        model = sw.tree.model()
+        hot = model.index(0, 1)  # the whole thread: 100%, past every threshold
+        assert model.data(hot, HEAT_ROLE) == 1.0
+        assert not model.data(model.index(0, 0), MUTED_ROLE)  # x.Main: a mod (a guess), so not greyed
+        rows = range(sw.mods.proxy.rowCount())
+        slots = {sw.mods.proxy.index(r, 0).data(): sw.mods.proxy.index(r, 0).data(MOD_ROLE) for r in rows}
+        assert slots.get("a?") == 0
         sw.digest = None
         sw.load()
         wait_for(lambda: sw.digest is not None)
         assert sw.digest.view is None and "TPS fell to 12.0" in sw.findings.text()
         assert not sw.tabs.isTabVisible(sw.tab_keys.index("calls")) and not sw.threads.isVisibleTo(sw)
-        assert sw.metrics.shaded is None and not sw.parts.isVisibleTo(sw)
+        assert sw.cards["tps"].spark.shaded is None and not sw.parts.isVisibleTo(sw)
         assert sw.text.startswith("# spark health report hhh")
     finally:
         sw.close()
