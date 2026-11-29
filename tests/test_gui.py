@@ -440,6 +440,35 @@ def test_spark_overview_and_tabs(window, monkeypatch):
         sw.close()
 
 
+def test_spark_metrics_and_health_report(window, monkeypatch):
+    from test_spark import START, gtnh_profile, health_bytes, metrics_bytes
+
+    from nh_workbench import spark
+
+    profile = spark.parse(gtnh_profile(metrics=metrics_bytes(START - 30 * 60_000, 193, low_tps_at=12)))
+    loaded = [(profile, "abc"), (spark.parse_upload(health_bytes()), "hhh")]
+    monkeypatch.setattr(spark, "load", lambda source, refresh=False: loaded.pop(0))
+    window._open_tool("spark")
+    sw = window.spark_window
+    try:
+        sw.source.setEditText("abc")
+        sw.load()
+        wait_for(lambda: sw.digest is not None)
+        assert sw.metrics.isVisibleTo(sw) and sw.metrics.shaded == (START, START + 120_000)
+        assert [title for title, _, _ in sw.metrics.charts][:3] == ["TPS", "Tick time (10 s median)", "CPU, the game"]
+        assert sw.tabs.isTabVisible(sw.tab_keys.index("calls"))
+        sw.metrics.grab()  # paints without errors
+        sw.digest = None
+        sw.load()
+        wait_for(lambda: sw.digest is not None)
+        assert sw.digest.view is None and "TPS fell to 12.0" in sw.findings.text()
+        assert not sw.tabs.isTabVisible(sw.tab_keys.index("calls")) and not sw.threads.isVisibleTo(sw)
+        assert sw.metrics.shaded is None and not sw.parts.isVisibleTo(sw)
+        assert sw.text.startswith("# spark health report hhh")
+    finally:
+        sw.close()
+
+
 def test_spark_lists_profiles_saved_since_it_was_opened(window, monkeypatch):
     from pathlib import Path
 
