@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from nh_workbench import mirror
+from nh_workbench import mirror, mirror_extra
 from nh_workbench.cli import app
 from nh_workbench.models import PackEntry, PackInfo
 
@@ -21,14 +21,16 @@ def test_targets_one_per_repo_from_the_daily_only():
             entry("B", "GTNewHorizons/shared", "1.0"),  # same repo, another mod
             entry("Old", "GTNewHorizons/Old", ""),  # only in the release
             entry("Closed", "x/Closed", closed=True),
-            entry("Elsewhere", "x/Y", host="gitlab.com"),
+            entry("Elsewhere", "x/Y", host="codeberg.org"),
+            entry("Lab", "x/Lab", host="gitlab.com", release_version="0.9"),
             entry("Unknown", None),
             entry("Ext", "someone/Ext", branch="1.7.10"),
         ]
     )
-    assert [(t.folder, t.branch) for t in found] == [("Ext", "1.7.10"), ("Shared", None)]
-    assert found[1].mods == {"A": "1.0", "B": "1.0"}
-    assert found[1].url == "https://github.com/GTNewHorizons/Shared.git"
+    assert [(t.folder, t.branch) for t in found] == [("Ext", "1.7.10"), ("Lab", None), ("Shared", None)]
+    assert found[2].mods == {"A": "1.0", "B": "1.0"}
+    assert found[2].url == "https://github.com/GTNewHorizons/Shared.git"
+    assert found[1].key == "gitlab.com/x/lab" and found[1].release == {"Lab": "0.9"}
 
 
 @pytest.fixture
@@ -142,9 +144,9 @@ def test_check_root_protects_work(tmp_path):
 
 
 def test_write_index_keeps_notes_around_the_managed_part(tmp_path):
-    target = mirror.Target("Mod", "GTNewHorizons/Mod", "u", "1.7.10", {"Mod": "1.2"})
+    target = mirror.Target("Mod", "GTNewHorizons/Mod", "u", "1.7.10", {"Mod": "1.2"}, release={"Mod": "1.1"})
     report = mirror.Report([mirror.RepoResult(target, "current", branch="1.7.10", commit="abc")])
-    info = PackInfo(daily_config="2.8.0-nightly-99", daily_build=99)
+    info = PackInfo(daily_config="2.8.0-nightly-99", daily_build=99, release="2.7.4")
     (tmp_path / "CLAUDE.md").write_text("My own notes.\n", encoding="utf-8")
 
     mirror.write_index(tmp_path, info, report)
@@ -155,9 +157,17 @@ def test_write_index_keeps_notes_around_the_managed_part(tmp_path):
 
     data = json.loads((tmp_path / mirror.INDEX_JSON).read_text(encoding="utf-8"))
     assert data["repos"][0]["mods"] == {"Mod": "1.2"}
-    assert "| Mod | [GTNewHorizons/Mod]" in (tmp_path / mirror.INDEX_MD).read_text(encoding="utf-8")
+    index = (tmp_path / mirror.INDEX_MD).read_text(encoding="utf-8")
+    assert "| Mod | [GTNewHorizons/Mod](https://github.com/GTNewHorizons/Mod) | 1.7.10 | Mod 1.2 | Mod 1.1 |" in index
     assert (tmp_path / "AGENTS.md").is_file()
-    assert (tmp_path / ".ignore").read_text(encoding="utf-8") == f"{mirror.REMOVED}/\n"
+    assert (tmp_path / ".ignore").read_text(encoding="utf-8").splitlines() == mirror.IGNORE
+    assert "Closed-source" not in text and "Minecraft and Forge" not in text
+
+    (tmp_path / ".ignore").write_text("mine/\n_removed/\n", encoding="utf-8")
+    (tmp_path / mirror_extra.CLOSED).mkdir()
+    mirror.write_index(tmp_path, info, report)
+    assert (tmp_path / ".ignore").read_text(encoding="utf-8").splitlines() == ["mine/", *mirror.IGNORE]
+    assert "## Closed-source mods" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_setup_claude_is_idempotent_and_keeps_settings(tmp_path):

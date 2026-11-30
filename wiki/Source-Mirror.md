@@ -1,7 +1,8 @@
 # Source mirror
 
-A read-only copy of every public source repo the daily build ships, each on the branch the pack builds it from
-(mostly `master` or `main`, a few on their own branch such as `1.7.10`). It is for reading and searching the
+A read-only copy of every public source repo the daily build ships (on GitHub or GitLab), each on the branch the
+pack builds it from (mostly `master` or `main`, a few on their own branch such as `1.7.10`), plus the Minecraft
+and Forge sources and the jars of the closed-source mods. It is for reading and searching the
 whole pack, by you or a coding agent, never for working in: that stays in your usual checkouts folder.
 
 ## The folder
@@ -24,6 +25,7 @@ Each sync:
 - follows a mod whose source moved to a repo of the same name, such as a fork the org took over: the folder's
   `origin` is pointed at the new repo, and the line says where it came from
 - lists the repos the daily no longer ships; `--prune` moves them to `_removed`
+- downloads the closed-source jars and makes the Minecraft sources (below)
 - rewrites the files at the root (below)
 
 It asks nothing, so it can run on a schedule. On Windows, once a day at 7:00:
@@ -31,6 +33,27 @@ It asks nothing, so it can run on a schedule. On Windows, once a day at 7:00:
 ```
 schtasks /Create /SC DAILY /ST 07:00 /TN "NH mirror sync" /TR "C:\path\to\NH-Workbench\nh-workbench.cmd mirror sync"
 ```
+
+## Minecraft and Forge sources
+
+`_minecraft-src` holds Minecraft 1.7.10 with Forge, decompiled with MCP names, as the GTNH buildscript makes it in
+every mod's `build/rfg/minecraft-src`. Those copies differ a little from mod to mod: a mod's access transformers
+make some fields public, and the buildscript version changes the output. So the sync makes it from
+[ExampleMod1.7.10](https://github.com/GTNewHorizons/ExampleMod1.7.10), the template mod, which has no access
+transformers and is always on the newest buildscript: a shallow clone in the cache folder, then its Gradle task
+`decompressDecompiledSources`. That needs a JDK on `PATH`, and takes a few minutes the first time.
+
+`_minecraft-src/.made-from.json` records the buildscript version it was made with. A sync makes it again only when
+the template moves to a newer one. A `_minecraft-src` made some other way is kept; `--refresh-minecraft` remakes
+it anyway, `--no-minecraft` skips the step. When it fails, the old copy stays.
+
+## Closed-source jars
+
+`_GTNH_Closed_Source` holds the jars of the mods the daily ships without public source, from the same place
+DreamAssemblerXXL gets them. Thaumcraft and IC2 come instead from the old GregTech maven the buildscript also
+uses, as deobfuscated dev jars (MCP names), with Thaumcraft's published sources unpacked into `src/`. The others
+are release jars, so their Minecraft references use SRG names. Jars of versions the daily no longer ships are
+deleted; the rest of `src/` is left alone. `--no-closed` skips the step.
 
 ## Keeping it read-only
 
@@ -44,10 +67,10 @@ them. Pass `--adopt` once to take over an existing copy.
 
 | File | What is in it |
 |---|---|
-| `CLAUDE.md`, `AGENTS.md` | How agents should use the folder: read only, search with `rg`, find a mod in the index, compare with the shipped tag |
-| `INDEX.md` | Each folder with its repo, branch and the version of each mod the daily ships |
+| `CLAUDE.md`, `AGENTS.md` | How agents should use the folder: read only, search with `rg`, find a mod in the index, compare with the shipped tag, where the Minecraft sources and closed-source jars are |
+| `INDEX.md` | Each folder with its repo, branch and the version of each mod in the daily and in the latest release |
 | `repos.json` | The same as data, with the commit and the outcome of the last sync |
-| `.ignore` | Keeps `_removed` out of `rg` searches from the root |
+| `.ignore` | Keeps `_removed` and non-English `.lang` files out of `rg` searches |
 
 In `CLAUDE.md` and `AGENTS.md` only the part between the `nh-workbench mirror` markers is rewritten. Notes of
 your own above or below it are kept.

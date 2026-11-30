@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import git
+from . import git, mirror_extra
 from .models import PackEntry, PackInfo
 from .ops import run_all
 
@@ -22,6 +22,9 @@ REMOVED = "_removed"
 PUSH_URL = "READ-ONLY-MIRROR"  # pushing fails with "'READ-ONLY-MIRROR' does not appear to be a git repository"
 START = "<!-- nh-workbench mirror: start (rewritten by every sync, write your own notes outside) -->"
 END = "<!-- nh-workbench mirror: end -->"
+HOSTS = ("github.com", "gitlab.com")
+# rg reads it: the old repos and non-English translations stay out of searches from the root.
+IGNORE = [f"{REMOVED}/", "**/lang/*.lang", "!**/lang/en_US.lang", "!**/lang/en_us.lang"]
 HOOK = """#!/bin/sh
 echo "Read-only mirror kept by nh-workbench mirror sync: commit in your own checkout instead." >&2
 exit 1
@@ -42,10 +45,16 @@ class Target:
     branch: str | None  # None: the repository default
     mods: dict[str, str] = field(default_factory=dict)  # mod name -> version in the daily
     private: bool = False
+    host: str = "github.com"
+    release: dict[str, str] = field(default_factory=dict)  # mod name -> version in the latest release
 
     @property
     def key(self) -> str:
-        return f"github.com/{self.repo}".lower()
+        return f"{self.host}/{self.repo}".lower()
+
+    @property
+    def web_url(self) -> str:
+        return f"https://{self.host}/{self.repo}"
 
 
 @dataclass
@@ -88,14 +97,16 @@ def targets(entries: Iterable[PackEntry]) -> list[Target]:
     """The repos the daily build ships from public source, one per repository."""
     found: dict[str, Target] = {}
     for e in entries:
-        if not e.version or not e.repo or e.closed or e.host != "github.com":
+        if not e.version or not e.repo or e.closed or e.host not in HOSTS:
             continue
         key = (e.key or "").lower()
         if key not in found:
             name = e.repo.partition("/")[2]
             url = git.clone_url(e.host, e.repo, "https")  # no account needed, and nothing is ever pushed
-            found[key] = Target(name, e.repo, url, e.branch, private=e.private)
+            found[key] = Target(name, e.repo, url, e.branch, private=e.private, host=e.host)
         found[key].mods[e.name] = e.version
+        if e.release_version:
+            found[key].release[e.name] = e.release_version
     return sorted(found.values(), key=lambda t: t.folder.lower())
 
 
@@ -273,10 +284,11 @@ def _index_rows(report: Report) -> list[dict]:
         {
             "folder": r.target.folder,
             "repo": r.target.repo,
-            "url": f"https://github.com/{r.target.repo}",
+            "url": r.target.web_url,
             "branch": r.branch or r.target.branch or "",
             "commit": r.commit,
             "mods": r.target.mods,
+            "release": r.target.release,
             "status": r.kind,
             **({"error": r.text} if r.kind == "failed" else {}),
         }
@@ -284,10 +296,55 @@ def _index_rows(report: Report) -> list[dict]:
     ]
 
 
-def _guide(info: PackInfo, report: Report, when: str) -> str:
+CORE = (
+    "GT5-Unofficial GTNHLib StructureLib ModularUI ModularUI2 NotEnoughItems CodeChickenCore NewHorizonsCoreMod "
+    "Applied-Energistics-2-NH Hodgepodge UniMixins"
+).split()
+PACK_REPO = "GT-New-Horizons-Modpack"
+
+
+def _extras_guide(root: Path) -> str:
+    parts = []
+    if (root / mirror_extra.MINECRAFT).is_dir():
+        made = mirror_extra.stamp(root)
+        how = (
+            f" Made by the GTNH buildscript from {made.get('from')}, buildscript {made.get('buildscript')}."
+            if made
+            else ""
+        )
+        parts.append(f"""
+## Minecraft and Forge
+
+`{mirror_extra.MINECRAFT}/java/` holds Minecraft 1.7.10 with Forge and FML, decompiled with MCP names:
+`net/minecraft`, `net/minecraftforge`, `cpw/mods/fml`.{how} Access modifiers are the plain ones: a mod's access
+transformer (`accessTransformersFile` in its `gradle.properties`, `META-INF/*_at.cfg`) can widen them in its own
+build.
+""")
+    if (root / mirror_extra.CLOSED).is_dir():
+        parts.append(f"""
+## Closed-source mods
+
+`{mirror_extra.CLOSED}/` holds the jars of the mods the pack ships without public source. Thaumcraft and IC2 are
+their deobfuscated dev jars (MCP names), with Thaumcraft's published sources in `src/`. The others are release
+jars, whose Minecraft references use SRG names (`func_`, `field_`). When `src/<jar name>/` exists, read it before
+the jar.
+""")
+    return "".join(parts)
+
+
+def _guide(info: PackInfo, report: Report, when: str, root: Path) -> str:
     branches = sorted({r.branch for r in report.results if r.branch and r.branch not in ("master", "main")})
     other = f" A few follow another branch ({', '.join(branches)})." if branches else ""
     build = f"daily build {info.daily_build}, " if info.daily_build else ""
+    folders = {r.target.folder for r in report.results}
+    core = ", ".join(name for name in CORE if name in folders)
+    release = f" and in release {info.release}" if info.release else ""
+    pack_repo = (
+        f"\n- `{PACK_REPO}/` is the pack itself: every mod's config in `config/`, quests in `config/betterquesting/`."
+        if PACK_REPO in folders
+        else ""
+    )
+    more = (f"\n- Libraries most mods build on: {core}." if core else "") + pack_repo
     return f"""# GTNH source repos (read-only mirror)
 
 Every public source repo the GT New Horizons daily build ships ({len(report.results)} repos), each checked out on
@@ -296,7 +353,7 @@ the branch the pack builds it from: mostly `master` or `main`.{other} Refreshed 
 
 ## Rules
 
-- **Read only.** Never edit, commit, stash or create branches here: the next sync resets every repo to GitHub
+- **Read only.** Never edit, commit, stash or create branches here: the next sync resets every repo to its origin
   and throws local changes away. To change a mod, work in its checkout in the usual projects folder.
 - Use it to read and search code across the whole pack: how mods use an API, who calls a method, where a block,
   item, recipe or config option comes from, how another mod solved the same problem.
@@ -304,34 +361,41 @@ the branch the pack builds it from: mostly `master` or `main`.{other} Refreshed 
 ## Searching
 
 - Use ripgrep (`rg`), from this folder for the whole pack or from one repo folder. It skips build output (each
-  repo's `.gitignore`) and `{REMOVED}/`. Do not use `grep -r` or `find` over the whole folder: it is huge.
+  repo's `.gitignore`), `{REMOVED}/` and non-English `.lang` files (`.ignore`; `rg --no-ignore` shows them). Do not
+  use `grep -r` or `find` over the whole folder: it is huge. A search of everything takes seconds: narrow it with
+  a folder or a glob when you can.
 - Examples: `rg -n "implements IWailaDataProvider" -g "*.java"`, `rg -l "GT_Values.RA" --type java`,
-  `rg -n "registerBlock\\(" GT5-Unofficial/src`, `rg --files -g "*.lang" | rg en_US`.
+  `rg -n "registerBlock\\(" GT5-Unofficial/src`.
 - Narrow first with `rg -l` (file names only) or `-g "!**/test/**"`, then read the files.
+- Mixins name their target class in `@Mixin(...)`, often as a string (`targets = "..."`), and methods by name:
+  search for the target's name to find every mod that patches a class.
 
 ## Finding a mod
 
-- `{INDEX_MD}` lists each folder with its repo, branch and the version the daily ships; `{INDEX_JSON}` has the same
-  as data. Mod names and folder names differ sometimes: look a mod up there.
+- `{INDEX_MD}` lists each folder with its repo, branch and its versions in the daily{release}; `{INDEX_JSON}` has
+  the same as data. Mod names and folder names differ sometimes: look a mod up there.
 - The code here is the branch tip, which can be ahead of what the daily ships. The shipped version is a tag:
   `git -C <folder> diff <version> HEAD --stat`, `git -C <folder> show <version>:path/to/File.java`.
-- Full history is here: `git -C <folder> log`, `log -S "text"`, `blame`, `tag --sort=-creatordate`.
-"""
+- Full history is here: `git -C <folder> log`, `log -S "text"`, `blame`, `tag --sort=-creatordate`.{more}
+{_extras_guide(root)}"""
 
 
 def _index_md(info: PackInfo, report: Report, when: str) -> str:
     lines = [
         "# Repos in the mirror",
         "",
-        f"Synced {when}, daily config {info.daily_config or '?'}. Mods: version the daily ships.",
+        f"Synced {when}, daily config {info.daily_config or '?'}. Daily: version the daily ships. Release: version in"
+        f" release {info.release or '(latest)'}, empty when it was not in it.",
         "",
-        "| Folder | Repo | Branch | Mods |",
-        "|---|---|---|---|",
+        "| Folder | Repo | Branch | Daily | Release |",
+        "|---|---|---|---|---|",
     ]
     for row in _index_rows(report):
-        mods = ", ".join(f"{name} {version}" for name, version in sorted(row["mods"].items()))
+        names = sorted(row["mods"])
+        daily = ", ".join(f"{name} {row['mods'][name]}" for name in names)
+        shipped = ", ".join(f"{name} {row['release'][name]}" for name in names if name in row["release"])
         branch = row["branch"] + (" (sync failed)" if row["status"] == "failed" else "")
-        lines.append(f"| {row['folder']} | [{row['repo']}]({row['url']}) | {branch} | {mods} |")
+        lines.append(f"| {row['folder']} | [{row['repo']}]({row['url']}) | {branch} | {daily} | {shipped} |")
     if report.extra:
         lines += ["", "No longer in the daily: " + ", ".join(report.extra)]
     return "\n".join(lines) + "\n"
@@ -356,18 +420,19 @@ def write_index(root: Path, info: PackInfo, report: Report, now: datetime | None
         "synced": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
         "daily_config": info.daily_config,
         "daily_build": info.daily_build,
+        "release": info.release,
         "repos": _index_rows(report),
         "not_in_daily": report.extra,
     }
     (root / INDEX_JSON).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     (root / INDEX_MD).write_text(_index_md(info, report, when), encoding="utf-8", newline="\n")
-    guide = _guide(info, report, when)
+    guide = _guide(info, report, when, root)
     for name in AGENT_FILES:
         _put_managed(root / name, guide)
-    ignore = root / ".ignore"  # read by rg: keep the old repos out of searches from the root
+    ignore = root / ".ignore"
     lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.is_file() else []
-    if f"{REMOVED}/" not in lines:
-        ignore.write_text("\n".join([*lines, f"{REMOVED}/"]) + "\n", encoding="utf-8", newline="\n")
+    if missing := [line for line in IGNORE if line not in lines]:
+        ignore.write_text("\n".join([*lines, *missing]) + "\n", encoding="utf-8", newline="\n")
 
 
 # Claude Code: the folder as an extra working directory, and a pointer in the user's CLAUDE.md.

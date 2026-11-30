@@ -14,7 +14,7 @@
 | `nh-workbench pack [--missing] [--refresh]` | Pack mods and whether they are checked out |
 | `nh-workbench clone NAME...` | Clone pack mods into the root |
 | `nh-workbench jars` | Download the jars of closed-source pack mods |
-| `nh-workbench mirror sync [--path PATH] [--prune] [--adopt]` | Bring the [source mirror](Source-Mirror) in line with the daily |
+| `nh-workbench mirror sync [--path PATH] [--prune] [--adopt] [--no-closed] [--no-minecraft] [--refresh-minecraft]` | Bring the [source mirror](Source-Mirror) in line with the daily |
 | `nh-workbench mirror setup-claude [--path PATH] [--no-memory]` | Let Claude Code read the mirror from every project |
 | `nh-workbench gui` | Open the [desktop UI](Desktop-UI) (needs `uv sync --extra desktop`) |
 | `nh-workbench web [--port N] [--no-browser]` | Show the UI in a browser tab (needs `uv sync --extra web`) |

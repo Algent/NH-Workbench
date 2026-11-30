@@ -195,13 +195,16 @@ class JarReport:
 
 
 def _download_jar(entry: PackEntry, folder: Path) -> str:
-    """Returns "present", "downloaded" or an error text. Never overwrites an existing jar."""
-    dest = folder / Path(entry.jar_name).name
+    return download_file(entry.jar_url, folder / Path(entry.jar_name).name)
+
+
+def download_file(url: str, dest: Path) -> str:
+    """Returns "present", "downloaded" or an error text. Never overwrites an existing file."""
     if dest.exists():
         return "present"
     tmp = dest.with_name(dest.name + ".part")
     try:
-        req = urllib.request.Request(entry.jar_url, headers={"User-Agent": APP_NAME})
+        req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
         with urllib.request.urlopen(req, timeout=120) as resp:
             tmp.write_bytes(resp.read())
         tmp.replace(dest)
