@@ -644,7 +644,7 @@ def mirror_sync(
         bool, typer.Option("--refresh-minecraft", help=f"Make {mirror_extra.MINECRAFT} again, whatever is there.")
     ] = False,
 ) -> None:
-    """Clone what is missing and reset every repo to the pack's branch on GitHub, throwing local changes away."""
+    """Clone what is missing and reset every repo to the pack's branch on its origin, throwing local changes away."""
     cfg: Config = ctx.obj
     root = _mirror_root(cfg, path)
     opts = mirror.Options(prune, adopt, closed, minecraft, refresh_minecraft)

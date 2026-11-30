@@ -1,7 +1,7 @@
 """A read-only copy of every source repo the daily build ships, each on the branch the pack builds it from.
 
 The folder is separate from the checkouts people work in: a sync throws away whatever changed in it (local edits,
-commits, other branches), so it always matches GitHub. Agents read and search it; nobody works in it.
+commits, other branches), so it always matches the repos' origins. Agents read and search it; nobody works in it.
 """
 
 import asyncio
@@ -128,6 +128,12 @@ def needs_adopt(root: Path) -> bool:
     return not is_mirror(root) and bool(_repos_in(root))
 
 
+def sync_state(root: Path) -> str:
+    """For the UIs: "last synced <when>, <n> repos" or "not synced yet"."""
+    last = last_sync(root)
+    return f"last synced {last[0]}, {last[1]} repos" if last else "not synced yet"
+
+
 def last_sync(root: Path) -> tuple[str, int] | None:
     """When the mirror was last synced (local time) and how many repos it has, from repos.json."""
     try:
@@ -146,7 +152,7 @@ def check_root(root: Path, work_root: Path | None, adopt: bool = False) -> None:
         raise MirrorError(f'"{root}" is not a folder')
     if needs_adopt(root) and not adopt:
         raise MirrorError(
-            f'"{root}" holds repos but was never synced as a mirror. A sync resets every repo in it to GitHub, '
+            f'"{root}" holds repos but was never synced as a mirror. A sync resets every repo in it to its origin, '
             "throwing away local changes. Pass --adopt to take it over."
         )
 
@@ -418,17 +424,21 @@ def _index_md(info: PackInfo, report: Report, when: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _with_block(old: str, start: str, end: str, text: str, at_end: bool) -> str:
+    """old with text between the markers, in place of what was there; added at the start or end the first time.
+    Whatever the user wrote around the markers stays."""
+    block = f"{start}\n{text.rstrip()}\n{end}"
+    if start in old and end in old:
+        head, _, rest = old.partition(start)
+        return head + block + rest.partition(end)[2]
+    if at_end:
+        return old.rstrip("\n") + ("\n\n" if old.strip() else "") + block + "\n"
+    return block + "\n" + ("\n" + old if old else "")
+
+
 def _put_managed(path: Path, text: str) -> None:
-    """Write text between the markers, keeping whatever the user wrote around them."""
-    block = f"{START}\n{text.rstrip()}\n{END}\n"
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if START in old and END in old:
-        head, _, rest = old.partition(START)
-        _, _, tail = rest.partition(END)
-        new = head + block.rstrip("\n") + tail
-    else:
-        new = block + ("\n" + old if old else "")
-    path.write_text(new, encoding="utf-8", newline="\n")
+    path.write_text(_with_block(old, START, END, text, at_end=False), encoding="utf-8", newline="\n")
 
 
 def write_index(root: Path, info: PackInfo, report: Report, now: datetime | None = None) -> None:
@@ -496,9 +506,7 @@ async def run_sync(cfg: Config, root: Path, opts: Options, on_step: Step | None 
                 await minecraft
 
 
-async def _run_sync(
-    cfg: Config, root: Path, opts: Options, step: Step, minecraft: "asyncio.Task[str] | None"
-) -> Outcome:
+async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraft: asyncio.Task[str] | None) -> Outcome:
     step("Loading the daily manifest", 0, 0)
     info = await pack.load(cfg, force=True)
     total = len(targets(info.entries))
@@ -582,13 +590,7 @@ def setup_claude(root: Path, claude_dir: Path, memory: bool = True) -> list[str]
     if memory:
         path = claude_dir / "CLAUDE.md"
         old = path.read_text(encoding="utf-8") if path.is_file() else ""
-        block = f"{MEMORY_START}\n{_memory_text(wanted)}\n{MEMORY_END}"
-        if MEMORY_START in old and MEMORY_END in old:
-            head, _, rest = old.partition(MEMORY_START)
-            _, _, tail = rest.partition(MEMORY_END)
-            new = head + block + tail
-        else:
-            new = old.rstrip("\n") + ("\n\n" if old.strip() else "") + block + "\n"
+        new = _with_block(old, MEMORY_START, MEMORY_END, _memory_text(wanted), at_end=True)
         if new != old:
             claude_dir.mkdir(parents=True, exist_ok=True)
             path.write_text(new, encoding="utf-8", newline="\n")

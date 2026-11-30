@@ -104,9 +104,7 @@ class MirrorWindow(QDialog):
         if root is None:
             self.folder.setText("No folder yet.")
         else:
-            last = mirror.last_sync(root)
-            when = f"last synced {last[0]}, {last[1]} repos" if last else "not synced yet"
-            self.folder.setText(f"{root}  ({when})")
+            self.folder.setText(f"{root}  ({mirror.sync_state(root)})")
         self.open.setEnabled(root is not None and root.is_dir())
         self.claude.setEnabled(root is not None and mirror.is_mirror(root) and not self.running)
         self.sync.setText("Choose a folder and sync" if root is None else "Sync")

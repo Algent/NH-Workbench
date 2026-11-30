@@ -894,15 +894,19 @@ class RepoApp(App[None]):
         if self.cfg.mirror_root is None and not await self._ask_mirror_root():
             return
         root = self.cfg.mirror_root
-        last = mirror.last_sync(root)
-        when = f"Last synced {last[0]}, {last[1]} repos." if last else "Not synced yet."
-        info = Text(f"{root}\n{when} Each sync resets every repo in it to GitHub: never work in it.", "dim")
+        state = mirror.sync_state(root)
+        info = Text(f"{root}\n{state.capitalize()}. Each sync resets every repo in it: never work in it.", "dim")
         busy = "a sync is running" if self.wb.mirroring else None
         actions = [
             ("s", "sync", "Sync: the repos, the closed-source jars and the Minecraft sources", busy),
             ("p", "prune", f"Sync, and move the repos the daily no longer ships to {mirror.REMOVED}", busy),
             ("m", "minecraft", f"Sync, and make {mirror_extra.MINECRAFT} again even when current", busy),
-            ("c", "claude", "Let Claude Code read it from every project", None if last else "sync it first"),
+            (
+                "c",
+                "claude",
+                "Let Claude Code read it from every project",
+                None if mirror.is_mirror(root) else "sync first",
+            ),
             ("f", "folder", "Change the folder", busy),
         ]
         choice = await self.push_screen_wait(MenuScreen(Text("Source mirror", "bold"), actions, info))

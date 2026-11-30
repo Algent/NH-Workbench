@@ -199,9 +199,7 @@ def tool_status(key: str, cfg: Config, entries: list[PackEntry], states: Iterabl
     if key == "mirror":
         if cfg.mirror_root is None:
             return "No folder yet: asked when you open it."
-        last = mirror.last_sync(cfg.mirror_root)
-        when = f"last synced {last[0]}, {last[1]} repos" if last else "not synced yet"
-        return f"Folder: {cfg.mirror_root}, {when}."
+        return f"Folder: {cfg.mirror_root}, {mirror.sync_state(cfg.mirror_root)}."
     if key == "clean":
         found = ops.built_jars(states, cfg.org)
         files = [p for _, jars in found for p in jars]

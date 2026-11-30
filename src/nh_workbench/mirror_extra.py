@@ -18,14 +18,14 @@ from .proc import run
 MINECRAFT = "_minecraft-src"
 CLOSED = "_GTNH_Closed_Source"
 STAMP = ".made-from.json"
-EXAMPLE_REPO = "GTNewHorizons/ExampleMod1.7.10"
 # The template mod: no access transformers and always on the newest buildscript, so its sources are the plain ones.
+EXAMPLE_REPO = "GTNewHorizons/ExampleMod1.7.10"
 EXAMPLE_URL = f"https://github.com/{EXAMPLE_REPO}.git"
 _BUILDSCRIPT = re.compile(r'gtnhsettingsconvention"\)\s*version\s*\(\s*"([^"]+)"')
 
 OLD_MAVEN = "https://gregtech.overminddl1.com/"
-# Deobfuscated builds on the old GregTech maven (the buildscript's own source for them), used instead of the release
-# jar the pack ships, by its file name. A new version in the pack falls back to its release jar.
+# Release jar the pack ships -> its deobfuscated builds on the old GregTech maven, where the buildscript gets them.
+# When the pack moves to another version, its release jar is used again until this is updated.
 DEOBF = {
     "Thaumcraft-1.7.10-4.2.3.5.jar": (
         "thaumcraft/Thaumcraft/1.7.10-4.2.3.5/Thaumcraft-1.7.10-4.2.3.5",
