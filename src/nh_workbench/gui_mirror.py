@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from rich.console import Group
 from rich.text import Text
 
-from . import config, mirror, mirror_extra, proc, skill, views
+from . import config, mirror, mirror_agents, mirror_extra, proc, views
 
 if TYPE_CHECKING:
     from .gui import MainWindow
@@ -70,16 +70,14 @@ class MirrorWindow(QDialog):
         self.sync = QPushButton("Sync")
         self.sync.setDefault(True)
         self.sync.clicked.connect(self.start)
-        self.claude = QPushButton("Let Claude Code read it")
-        self.claude.setToolTip(
-            "Adds the folder to Claude Code's additionalDirectories and points your user CLAUDE.md at it"
-        )
-        self.claude.clicked.connect(self._setup_claude)
+        self.agents = QPushButton("Let AI agents read it...")
+        self.agents.setToolTip(views.MIRROR_AGENTS_INFO)
+        self.agents.clicked.connect(self._setup_agents)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
         buttons = QHBoxLayout()
         buttons.addWidget(self.sync)
-        buttons.addWidget(self.claude)
+        buttons.addWidget(self.agents)
         buttons.addStretch(1)
         buttons.addWidget(close)
 
@@ -106,7 +104,7 @@ class MirrorWindow(QDialog):
         else:
             self.folder.setText(f"{root}  ({mirror.sync_state(root)})")
         self.open.setEnabled(root is not None and root.is_dir())
-        self.claude.setEnabled(root is not None and mirror.is_mirror(root) and not self.running)
+        self.agents.setEnabled(root is not None and mirror.is_mirror(root) and not self.running)
         self.sync.setText("Choose a folder and sync" if root is None else "Sync")
 
     def choose_folder(self) -> bool:
@@ -194,12 +192,14 @@ class MirrorWindow(QDialog):
         if self.root is not None:
             proc.open_path(self.root)
 
-    def _setup_claude(self) -> None:
-        try:
-            changed = mirror.setup_claude(self.root, skill.skills_dir("claude").parent)
-        except (mirror.MirrorError, OSError) as e:
-            QMessageBox.warning(self, "Source mirror", str(e))
+    def _setup_agents(self) -> None:
+        where = self.agents.mapToGlobal(self.agents.rect().bottomLeft())
+        choice = self.owner._ask("Let these agents read the mirror", views.mirror_agent_actions(), where)
+        if not choice:
             return
-        lines = [Text(line, "green") for line in changed]
-        lines.append(Text("New Claude Code sessions pick it up." if changed else "Already set up.", "dim"))
-        self._show(Group(*lines))
+        agents = views.mirror_agents_for(choice)
+        self.owner._then(mirror_agents.setup_many(self.root, agents), self._agents_done)
+
+    def _agents_done(self, lines: list[tuple[str, str]]) -> None:
+        texts = [Text(text, colour) for colour, text in lines]
+        self._show(Group(*texts, Text("New sessions pick it up.", "dim")))

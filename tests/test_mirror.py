@@ -170,23 +170,6 @@ def test_write_index_keeps_notes_around_the_managed_part(tmp_path):
     assert "## Closed-source mods" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
 
 
-def test_setup_claude_is_idempotent_and_keeps_settings(tmp_path):
-    claude = tmp_path / ".claude"
-    claude.mkdir()
-    (claude / "settings.json").write_text(json.dumps({"model": "x", "permissions": {"allow": ["Bash(ls)"]}}))
-    (claude / "CLAUDE.md").write_text("# Mine\n", encoding="utf-8")
-    root = tmp_path / "mirror"
-    root.mkdir()
-
-    assert len(mirror.setup_claude(root, claude)) == 2
-    data = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
-    assert data["model"] == "x" and data["permissions"]["allow"] == ["Bash(ls)"]
-    assert data["permissions"]["additionalDirectories"] == [root.resolve().as_posix()]
-    memory = (claude / "CLAUDE.md").read_text(encoding="utf-8")
-    assert memory.startswith("# Mine\n") and str(root.resolve()) in memory
-    assert mirror.setup_claude(root, claude) == []
-
-
 def test_cli_needs_a_mirror_folder(sandbox, monkeypatch):
     from nh_workbench import config
 

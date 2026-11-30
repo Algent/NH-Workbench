@@ -32,13 +32,14 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import config, github, keys, mirror, mirror_extra, ops, proc, render, skill
+from . import config, github, keys, mirror, mirror_agents, mirror_extra, ops, proc, render, skill
 from .config import Config
 from .models import CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 from .views import (
     ADOPT_TEXT,
     CHECKOUT_ACTIONS,
     HEADER_SORT,
+    MIRROR_AGENTS_INFO,
     PACK_COLUMNS,
     PR_HEADER_SORT,
     PR_SORTS,
@@ -56,6 +57,8 @@ from .views import (
     clone_list,
     local_branch,
     mine_detail,
+    mirror_agent_actions,
+    mirror_agents_for,
     mirror_folder_problem,
     no_cleanup_note,
     org_detail,
@@ -902,9 +905,9 @@ class RepoApp(App[None]):
             ("p", "prune", f"Sync, and move the repos the daily no longer ships to {mirror.REMOVED}", busy),
             ("m", "minecraft", f"Sync, and make {mirror_extra.MINECRAFT} again even when current", busy),
             (
-                "c",
-                "claude",
-                "Let Claude Code read it from every project",
+                "a",
+                "agents",
+                "Let AI agents read it from every project (Claude Code, Codex, OpenCode)",
                 None if mirror.is_mirror(root) else "sync first",
             ),
             ("f", "folder", "Change the folder", busy),
@@ -913,13 +916,13 @@ class RepoApp(App[None]):
         if choice == "folder":
             if await self._ask_mirror_root():
                 await self._mirror_menu()
-        elif choice == "claude":
-            try:
-                changed = mirror.setup_claude(root, skill.skills_dir("claude").parent)
-            except (mirror.MirrorError, OSError) as e:
-                self.notify(str(e), severity="error")
-                return
-            self.notify("; ".join(changed) + ". New sessions pick it up." if changed else "Already set up")
+        elif choice == "agents":
+            info = Text(MIRROR_AGENTS_INFO, "dim")
+            menu = MenuScreen(Text("Let these agents read the mirror", "bold"), mirror_agent_actions(), info)
+            picked = await self.push_screen_wait(menu)
+            if picked:
+                for colour, line in await mirror_agents.setup_many(root, mirror_agents_for(picked)):
+                    self.notify(line, severity="error" if colour == "red" else "information")
         elif choice:
             opts = mirror.Options(
                 prune=choice == "prune", adopt=self.mirror_adopt, refresh_minecraft=choice == "minecraft"

@@ -32,7 +32,7 @@ what changed, so they are much faster.
   dropped to `_removed`. During a sync, each step has its own progress bar. Once done, it lists what changed.
   Closing the window only hides it: the sync keeps running, and opening it again shows where it is.
 - **Terminal UI**: a menu with sync, sync and move the dropped repos, sync and make the Minecraft sources again,
-  let Claude Code read it, and change the folder. The progress shows in the strip above the footer; failures and
+  let AI agents read it, and change the folder. The progress shows in the strip above the footer; failures and
   the summary come as messages.
 
 Both refuse your checkouts folder, and ask before taking over a folder of repos that was never synced as a mirror.
@@ -105,17 +105,29 @@ reset them. Pass `--adopt` once to take over an existing copy.
 In `CLAUDE.md` and `AGENTS.md`, only the part between the `nh-workbench mirror` markers is rewritten. Your own
 notes above or below it are kept.
 
-## Claude Code
+## AI agents
 
 ```
-nh-workbench mirror setup-claude
+nh-workbench mirror setup-agents [--for claude|codex|opencode|all]
 ```
 
-This is also **Let Claude Code read it** in the apps. It changes two files in your Claude Code user folder:
+This is also **Let AI agents read it** in the apps. Without `--for`, it sets up the agents found in your home
+folder. Each one gets a short section, between markers, in its global instructions: where the mirror is and how
+to use it. Agents do not read the instructions file of a folder outside the project on their own.
+`--no-memory` leaves those files alone.
 
-- `settings.json`: adds the mirror to `permissions.additionalDirectories`, so every session can read it without
-  asking.
-- `CLAUDE.md`: adds a short section, between markers, saying where the mirror is and how to use it. Claude Code
-  does not read the `CLAUDE.md` of an extra directory on its own. `--no-memory` leaves this file alone.
+| Agent | Instructions | Settings |
+|---|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` | the folder added to `permissions.additionalDirectories` in `settings.json`, so it reads it without asking |
+| Codex | `~/.codex/AGENTS.md` (`AGENTS.override.md` when you have one, `CODEX_HOME` respected) | none: its only setting for reading other folders is in its beta permission profiles, which do not mix with `sandbox_mode` |
+| OpenCode | `~/.config/opencode/AGENTS.md` | in `opencode.json`: reading the folder allowed (`external_directory`), editing it refused |
+
+Notes on OpenCode:
+
+- Without an `AGENTS.md` of its own, OpenCode reads `~/.claude/CLAUDE.md`. The section then goes there: creating
+  an `AGENTS.md` would stop OpenCode from reading your Claude Code instructions.
+- Its two config formats are both handled: the `permission` object of OpenCode 1 and the `permissions` list of
+  OpenCode 2. The format already in your file wins, else the one of the installed version.
+- An `opencode.jsonc` is left alone, since its comments would be lost: the tool says what to add by hand.
 
 Running it again changes nothing.

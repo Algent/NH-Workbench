@@ -227,6 +227,26 @@ def mirror_folder_problem(cfg: Config, folder: Path) -> str | None:
     return None
 
 
+def mirror_agent_actions() -> list[tuple[str, str, str, str | None]]:
+    """The menu of agents that can be let read the mirror: the ones found here, each one, or all."""
+    found = skill.detected()
+    names = ", ".join(skill.AGENTS[a] for a in found)
+    actions = [("f", "found", f"The ones found here: {names}", None)]
+    for key, (agent, label) in zip("123", skill.AGENTS.items(), strict=True):
+        actions.append((key, agent, label + ("" if agent in found else " (not found here)"), None))
+    return [*actions, ("a", "all", "All three", None)]
+
+
+def mirror_agents_for(choice: str) -> list[str]:
+    return skill.detected() if choice == "found" else list(skill.AGENTS) if choice == "all" else [choice]
+
+
+MIRROR_AGENTS_INFO = (
+    "Each one gets a short section in its global instructions saying where the mirror is. Claude Code also gets the"
+    " folder in its additionalDirectories, OpenCode an external_directory rule allowing reads and refusing edits."
+)
+
+
 ADOPT_TEXT = (
     "It holds repos but was never synced as a mirror. A sync resets every repo in it to GitHub, throwing local"
     " changes away. Take it over?"

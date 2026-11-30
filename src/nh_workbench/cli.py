@@ -675,26 +675,32 @@ def mirror_sync(
     raise typer.Exit(1 if outcome.failed else 0)
 
 
-@mirror_app.command("setup-claude")
-def mirror_setup_claude(
+@mirror_app.command("setup-agents")
+def mirror_setup_agents(
     ctx: typer.Context,
     path: MirrorPath = None,
+    agent: Annotated[
+        str | None,
+        typer.Option("--for", help="claude, codex, opencode or all; default: the agents found in your home folder."),
+    ] = None,
     memory: Annotated[
-        bool, typer.Option("--memory/--no-memory", help="Also point your user CLAUDE.md at the mirror.")
+        bool,
+        typer.Option("--memory/--no-memory", help="Also point each agent's global instructions at the mirror."),
     ] = True,
 ) -> None:
-    """Make the mirror an extra working directory of Claude Code in every project, so it reads it without asking."""
-    from . import skill
+    """Let Claude Code, Codex and/or OpenCode read the mirror from every project, without asking."""
+    from . import mirror_agents, skill
 
+    if agent not in (None, "all", *skill.AGENTS):
+        err.print(f"[bold red]--for takes claude, codex, opencode or all, not {agent!r}")
+        raise typer.Exit(2)
     root = _mirror_root(ctx.obj, path)
     if not mirror.is_mirror(root):
         err.print(f'[bold red]"{root}" is not a mirror yet: run nh-workbench mirror sync first')
         raise typer.Exit(2)
-    try:
-        changed = mirror.setup_claude(root, skill.skills_dir("claude").parent, memory)
-    except (mirror.MirrorError, OSError) as e:
-        err.print(f"[bold red]{e}")
-        raise typer.Exit(1) from e
-    for line in changed:
-        out.print(line)
-    out.print("New sessions pick it up." if changed else "Already set up, nothing changed.")
+    agents = list(skill.AGENTS) if agent == "all" else [agent] if agent else skill.detected()
+    lines = asyncio.run(mirror_agents.setup_many(root, agents, memory))
+    for colour, line in lines:
+        out.print(Text(line, colour))
+    out.print("New sessions pick it up.")
+    raise typer.Exit(1 if any(colour == "red" for colour, _ in lines) else 0)

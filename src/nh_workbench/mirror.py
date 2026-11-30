@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import config, git, mirror_extra, pack
+from . import config, git, mirror_agents, mirror_extra, pack
 from .config import Config
 from .models import PackEntry, PackInfo
 from .ops import run_all
@@ -424,21 +424,9 @@ def _index_md(info: PackInfo, report: Report, when: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _with_block(old: str, start: str, end: str, text: str, at_end: bool) -> str:
-    """old with text between the markers, in place of what was there; added at the start or end the first time.
-    Whatever the user wrote around the markers stays."""
-    block = f"{start}\n{text.rstrip()}\n{end}"
-    if start in old and end in old:
-        head, _, rest = old.partition(start)
-        return head + block + rest.partition(end)[2]
-    if at_end:
-        return old.rstrip("\n") + ("\n\n" if old.strip() else "") + block + "\n"
-    return block + "\n" + ("\n" + old if old else "")
-
-
 def _put_managed(path: Path, text: str) -> None:
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
-    path.write_text(_with_block(old, START, END, text, at_end=False), encoding="utf-8", newline="\n")
+    path.write_text(mirror_agents.with_block(old, START, END, text, at_end=False), encoding="utf-8", newline="\n")
 
 
 def write_index(root: Path, info: PackInfo, report: Report, now: datetime | None = None) -> None:
@@ -551,48 +539,3 @@ async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraf
     step("Writing the index", 0, 0)
     await asyncio.to_thread(write_index, root, info, report)
     return Outcome(report, lines, f"{report.summary} in {root}")
-
-
-# Claude Code: the folder as an extra working directory, and a pointer in the user's CLAUDE.md.
-
-MEMORY_START = "<!-- nh-workbench mirror pointer: start -->"
-MEMORY_END = "<!-- nh-workbench mirror pointer: end -->"
-
-
-def _memory_text(root: Path) -> str:
-    return (
-        f"## GTNH source mirror\n\n"
-        f"A read-only copy of every repo the GTNH daily build ships is in `{root}`, each on the branch the pack\n"
-        f"uses. For anything GTNH or Minecraft 1.7.10 modding, search it with `rg` to see how mods really do\n"
-        f"things. Read `{root / 'CLAUDE.md'}` before the first use; never change anything in it."
-    )
-
-
-def setup_claude(root: Path, claude_dir: Path, memory: bool = True) -> list[str]:
-    """Add root to additionalDirectories in Claude Code's user settings and, with memory, point the user's
-    CLAUDE.md at it. Returns what changed; running it again changes nothing."""
-    changed = []
-    settings = claude_dir / "settings.json"
-    try:
-        data = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
-    except ValueError as e:
-        raise MirrorError(f'Could not read "{settings}": {e}') from e
-    if not isinstance(data, dict):
-        raise MirrorError(f'"{settings}" does not hold a JSON object')
-    perms = data.setdefault("permissions", {})
-    dirs = perms.setdefault("additionalDirectories", [])
-    wanted = root.resolve()
-    if not any(Path(d).expanduser().resolve() == wanted for d in dirs if isinstance(d, str)):
-        dirs.append(root.resolve().as_posix())
-        claude_dir.mkdir(parents=True, exist_ok=True)
-        settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
-        changed.append(f'added "{wanted}" to permissions.additionalDirectories in "{settings}"')
-    if memory:
-        path = claude_dir / "CLAUDE.md"
-        old = path.read_text(encoding="utf-8") if path.is_file() else ""
-        new = _with_block(old, MEMORY_START, MEMORY_END, _memory_text(wanted), at_end=True)
-        if new != old:
-            claude_dir.mkdir(parents=True, exist_ok=True)
-            path.write_text(new, encoding="utf-8", newline="\n")
-            changed.append(f'pointed "{path}" at the mirror')
-    return changed
