@@ -10,7 +10,7 @@ import typer
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 
-from . import config, github, ops, pack, render, spark
+from . import config, github, mirror, ops, pack, render, spark
 from .config import Config
 from .models import PackInfo, RepoState
 
@@ -41,7 +41,7 @@ def main(
         err.print(f"[bold red]{e}")
         raise typer.Exit(2) from e
     # The UI asks for the folder itself; commands need it up front.
-    if not cfg.root.is_dir() and ctx.invoked_subcommand not in (None, "tools", "gui", "web"):
+    if not cfg.root.is_dir() and ctx.invoked_subcommand not in (None, "tools", "gui", "web", "mirror"):
         err.print(f'[bold red]Folder with your checkouts not found: "{cfg.root}"')
         err.print(
             f'Pass --root PATH, set root in "{config.config_path()}",'
@@ -597,3 +597,100 @@ def install_skill(
     else:
         out.print("It runs the published version from GitHub until a checkout is set (the agent asks on first use).")
     out.print("New sessions pick it up.")
+
+
+mirror_app = typer.Typer(
+    help="A read-only copy of every repo of the daily build, on the pack's branches, for reading and searching.",
+    no_args_is_help=True,
+)
+app.add_typer(mirror_app, name="mirror")
+MirrorPath = Annotated[
+    Path | None, typer.Option("--path", help="The mirror folder; default: mirror_root in the config.")
+]
+
+
+def _mirror_root(cfg: Config, path: Path | None) -> Path:
+    chosen = path or cfg.mirror_root
+    if chosen is None:
+        err.print("[bold red]No mirror folder given.")
+        err.print(f'Pass --path PATH or set mirror_root in "{config.config_path()}" (not your checkouts folder).')
+        raise typer.Exit(2)
+    return chosen.expanduser()
+
+
+@mirror_app.command("sync")
+def mirror_sync(
+    ctx: typer.Context,
+    path: MirrorPath = None,
+    prune: Annotated[
+        bool, typer.Option("--prune", help=f"Move repos the daily no longer ships to {mirror.REMOVED}.")
+    ] = False,
+    adopt: Annotated[
+        bool, typer.Option("--adopt", help="Take over a folder of repos that was never synced as a mirror.")
+    ] = False,
+) -> None:
+    """Clone what is missing and reset every repo to the pack's branch on GitHub, throwing local changes away."""
+    cfg: Config = ctx.obj
+    root = _mirror_root(cfg, path)
+    try:
+        mirror.check_root(root, cfg.root, adopt)
+    except mirror.MirrorError as e:
+        err.print(f"[bold red]{e}")
+        raise typer.Exit(2) from e
+
+    async def work() -> tuple[PackInfo, mirror.Report]:
+        with err.status("Loading the daily manifest..."):
+            info = await pack.load(cfg, force=True)
+        total = len(mirror.targets(info.entries))
+        columns = (TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn())
+        with Progress(*columns, console=err, transient=True) as progress:
+            task = progress.add_task("Syncing", total=total)
+            report = await mirror.sync(info.entries, root, cfg.concurrency, prune, lambda _: progress.advance(task))
+        return info, report
+
+    try:
+        info, report = asyncio.run(work())
+    except pack.PackError as e:
+        err.print(f"[bold red]{e}")
+        raise typer.Exit(1) from e
+    mirror.write_index(root, info, report)
+    colours = {"cloned": "green", "updated": "cyan", "failed": "red"}
+    for r in sorted(report.results, key=lambda r: r.target.folder.lower()):
+        if r.kind in colours:
+            branch = f" ({r.branch})" if r.branch and r.branch not in ("master", "main") else ""
+            text = f" {r.text}" if r.text else ""
+            out.print(f"[{colours[r.kind]}]{r.kind}[/] {r.target.folder}{branch}{text}")
+        if r.discarded:
+            out.print(f"[yellow]reset[/] {r.target.folder}: {r.discarded} local change(s) thrown away")
+    for name in report.extra:
+        where = f"moved to {mirror.REMOVED}" if name in report.moved else "no longer in the daily"
+        out.print(f"[dim]{name}: {where}")
+    out.print(f"[dim]{report.summary} in {root}")
+    if not path and not cfg.mirror_root:
+        out.print(f'[dim]Set mirror_root = "{root.as_posix()}" in "{config.config_path()}" to drop --path.')
+    raise typer.Exit(1 if report.failed else 0)
+
+
+@mirror_app.command("setup-claude")
+def mirror_setup_claude(
+    ctx: typer.Context,
+    path: MirrorPath = None,
+    memory: Annotated[
+        bool, typer.Option("--memory/--no-memory", help="Also point your user CLAUDE.md at the mirror.")
+    ] = True,
+) -> None:
+    """Make the mirror an extra working directory of Claude Code in every project, so it reads it without asking."""
+    from . import skill
+
+    root = _mirror_root(ctx.obj, path)
+    if not mirror.is_mirror(root):
+        err.print(f'[bold red]"{root}" is not a mirror yet: run nh-workbench mirror sync first')
+        raise typer.Exit(2)
+    try:
+        changed = mirror.setup_claude(root, skill.skills_dir("claude").parent, memory)
+    except (mirror.MirrorError, OSError) as e:
+        err.print(f"[bold red]{e}")
+        raise typer.Exit(1) from e
+    for line in changed:
+        out.print(line)
+    out.print("New sessions pick it up." if changed else "Already set up, nothing changed.")

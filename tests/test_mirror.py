@@ -1,0 +1,188 @@
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from nh_workbench import mirror
+from nh_workbench.cli import app
+from nh_workbench.models import PackEntry, PackInfo
+
+
+def entry(name: str, repo: str | None = "GTNewHorizons/Mod", version: str = "1.0", **kw) -> PackEntry:
+    return PackEntry(name=name, kind="github", version=version, repo=repo, **kw)
+
+
+def test_targets_one_per_repo_from_the_daily_only():
+    found = mirror.targets(
+        [
+            entry("A", "GTNewHorizons/Shared", "1.0"),
+            entry("B", "GTNewHorizons/shared", "1.0"),  # same repo, another mod
+            entry("Old", "GTNewHorizons/Old", ""),  # only in the release
+            entry("Closed", "x/Closed", closed=True),
+            entry("Elsewhere", "x/Y", host="gitlab.com"),
+            entry("Unknown", None),
+            entry("Ext", "someone/Ext", branch="1.7.10"),
+        ]
+    )
+    assert [(t.folder, t.branch) for t in found] == [("Ext", "1.7.10"), ("Shared", None)]
+    assert found[1].mods == {"A": "1.0", "B": "1.0"}
+    assert found[1].url == "https://github.com/GTNewHorizons/Shared.git"
+
+
+@pytest.fixture
+def remote(sandbox, tmp_path: Path):
+    """The sandbox origin, served as https://github.com/GTNewHorizons/Mod through url.insteadOf."""
+    gitconfig = Path(sandbox.env["GIT_CONFIG_GLOBAL"])
+    gitconfig.write_text(
+        f'[url "{sandbox.origin.as_posix()}"]\n\tinsteadOf = https://github.com/GTNewHorizons/Mod.git\n',
+        encoding="utf-8",
+    )
+    sandbox.mirror = tmp_path / "mirror"
+    return sandbox
+
+
+async def test_sync_clones_then_resets_everything_to_origin(remote):
+    root = remote.mirror
+    report = await mirror.sync([entry("Mod")], root)
+    repo = root / "Mod"
+    assert [r.kind for r in report.results] == ["cloned"] and (repo / "first.txt").is_file()
+    assert remote.git(repo, "config", "remote.origin.pushurl") == mirror.PUSH_URL
+
+    tip = remote.push_upstream("second")
+    # A local commit (past the hook), a local edit, an untracked file and another branch.
+    (repo / "mine.txt").write_text("mine", encoding="utf-8")
+    remote.git(repo, "add", "mine.txt")
+    remote.git(repo, "commit", "--no-verify", "-m", "mine")
+    (repo / "first.txt").write_text("edited", encoding="utf-8")
+    (repo / "loose.txt").write_text("x", encoding="utf-8")
+    remote.git(repo, "branch", "side")
+
+    report = await mirror.sync([entry("Mod")], root)
+    (result,) = report.results
+    assert result.kind == "updated" and result.branch == "master" and result.commit == tip
+    assert result.discarded == 2 and "deleted 1 local branch" in result.text
+    assert remote.sha(repo) == tip and remote.git(repo, "status", "--porcelain") == ""
+    assert remote.git(repo, "branch", "--format=%(refname:short)") == "master"
+    assert remote.git(repo, "rev-parse", "--abbrev-ref", "@{upstream}") == "origin/master"
+
+    again = await mirror.sync([entry("Mod")], root)
+    assert again.results[0].kind == "current" and again.results[0].text == ""
+
+
+async def test_commits_are_refused(remote):
+    await mirror.sync([entry("Mod")], remote.mirror)
+    repo = remote.mirror / "Mod"
+    (repo / "x.txt").write_text("x", encoding="utf-8")
+    remote.git(repo, "add", "x.txt")
+    with pytest.raises(subprocess.CalledProcessError):
+        remote.git(repo, "commit", "-m", "nope")
+
+
+async def test_sync_follows_the_pack_branch(remote):
+    remote.git(remote.seed, "switch", "-c", "1.7.10")
+    tip = remote.commit(remote.seed, "legacy")
+    remote.git(remote.seed, "push", "origin", "1.7.10")
+    await mirror.sync([entry("Mod")], remote.mirror)  # on master first, as the default branch
+
+    report = await mirror.sync([entry("Mod", branch="1.7.10")], remote.mirror)
+    (result,) = report.results
+    assert result.kind == "updated" and result.branch == "1.7.10" and "was on master" in result.text
+    assert remote.sha(remote.mirror / "Mod") == tip
+
+
+async def test_missing_branch_fails_cleanly(remote):
+    await mirror.sync([entry("Mod")], remote.mirror)
+    report = await mirror.sync([entry("Mod", branch="nope")], remote.mirror)
+    assert report.failed and "not found on origin" in report.failed[0].text
+
+
+async def test_repos_left_out_of_the_daily_are_listed_then_moved(remote):
+    await mirror.sync([entry("Mod")], remote.mirror)
+    report = await mirror.sync([], remote.mirror)
+    assert report.extra == ["Mod"] and (remote.mirror / "Mod").is_dir()
+    report = await mirror.sync([], remote.mirror, prune=True)
+    assert report.moved == ["Mod"] and (remote.mirror / mirror.REMOVED / "Mod" / ".git").exists()
+
+
+async def test_a_fork_taken_over_by_the_org_replaces_the_old_source(remote, tmp_path):
+    fork = tmp_path / "fork.git"
+    remote.git(tmp_path, "clone", "--bare", str(remote.origin), str(fork))
+    remote.git(remote.seed, "remote", "add", "fork", str(fork))
+    tip = remote.commit(remote.seed, "org work")
+    remote.git(remote.seed, "push", "fork", "master")
+    # The pack took the mod from someone's repo, then from the org's fork of it.
+    Path(remote.env["GIT_CONFIG_GLOBAL"]).write_text(
+        f'[url "{remote.origin.as_posix()}"]\n\tinsteadOf = https://github.com/someone/Mod.git\n'
+        f'[url "{fork.as_posix()}"]\n\tinsteadOf = https://github.com/GTNewHorizons/Mod.git\n',
+        encoding="utf-8",
+    )
+    await mirror.sync([entry("Mod", "someone/Mod")], remote.mirror)
+
+    report = await mirror.sync([entry("Mod", "GTNewHorizons/Mod")], remote.mirror)
+    (result,) = report.results
+    assert result.kind == "updated" and "source moved from someone/mod" in result.text
+    assert report.extra == [] and remote.sha(remote.mirror / "Mod") == tip
+    repo = remote.mirror / "Mod"
+    assert remote.git(repo, "config", "remote.origin.url") == "https://github.com/GTNewHorizons/Mod.git"
+
+
+def test_check_root_protects_work(tmp_path):
+    work = tmp_path / "work"
+    (work / "repo" / ".git").mkdir(parents=True)
+    with pytest.raises(mirror.MirrorError, match="checkouts"):
+        mirror.check_root(work, work)
+    with pytest.raises(mirror.MirrorError, match="--adopt"):
+        mirror.check_root(work, tmp_path / "other")
+    mirror.check_root(work, tmp_path / "other", adopt=True)
+    (work / mirror.INDEX_JSON).write_text("{}", encoding="utf-8")
+    mirror.check_root(work, tmp_path / "other")
+    mirror.check_root(tmp_path / "new", work)
+
+
+def test_write_index_keeps_notes_around_the_managed_part(tmp_path):
+    target = mirror.Target("Mod", "GTNewHorizons/Mod", "u", "1.7.10", {"Mod": "1.2"})
+    report = mirror.Report([mirror.RepoResult(target, "current", branch="1.7.10", commit="abc")])
+    info = PackInfo(daily_config="2.8.0-nightly-99", daily_build=99)
+    (tmp_path / "CLAUDE.md").write_text("My own notes.\n", encoding="utf-8")
+
+    mirror.write_index(tmp_path, info, report)
+    text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert text.startswith(mirror.START) and text.endswith("My own notes.\n") and "1.7.10" in text and "rg" in text
+    mirror.write_index(tmp_path, info, report)  # again: replaced in place, not added twice
+    assert (tmp_path / "CLAUDE.md").read_text(encoding="utf-8").count(mirror.START) == 1
+
+    data = json.loads((tmp_path / mirror.INDEX_JSON).read_text(encoding="utf-8"))
+    assert data["repos"][0]["mods"] == {"Mod": "1.2"}
+    assert "| Mod | [GTNewHorizons/Mod]" in (tmp_path / mirror.INDEX_MD).read_text(encoding="utf-8")
+    assert (tmp_path / "AGENTS.md").is_file()
+    assert (tmp_path / ".ignore").read_text(encoding="utf-8") == f"{mirror.REMOVED}/\n"
+
+
+def test_setup_claude_is_idempotent_and_keeps_settings(tmp_path):
+    claude = tmp_path / ".claude"
+    claude.mkdir()
+    (claude / "settings.json").write_text(json.dumps({"model": "x", "permissions": {"allow": ["Bash(ls)"]}}))
+    (claude / "CLAUDE.md").write_text("# Mine\n", encoding="utf-8")
+    root = tmp_path / "mirror"
+    root.mkdir()
+
+    assert len(mirror.setup_claude(root, claude)) == 2
+    data = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
+    assert data["model"] == "x" and data["permissions"]["allow"] == ["Bash(ls)"]
+    assert data["permissions"]["additionalDirectories"] == [root.resolve().as_posix()]
+    memory = (claude / "CLAUDE.md").read_text(encoding="utf-8")
+    assert memory.startswith("# Mine\n") and str(root.resolve()) in memory
+    assert mirror.setup_claude(root, claude) == []
+
+
+def test_cli_needs_a_mirror_folder(sandbox, monkeypatch):
+    from nh_workbench import config
+
+    monkeypatch.setattr(config, "config_path", lambda: sandbox.root / "none.toml")
+    runner = CliRunner()
+    res = runner.invoke(app, ["--root", str(sandbox.root), "mirror", "sync"])
+    assert res.exit_code == 2 and "--path" in res.output
+    res = runner.invoke(app, ["--root", str(sandbox.root), "mirror", "sync", "--path", str(sandbox.root)])
+    assert res.exit_code == 2 and "checkouts" in res.output

@@ -128,7 +128,7 @@ def _git_dir(path: Path) -> Path:
     return dot
 
 
-def _in_progress(path: Path) -> str | None:
+def in_progress(path: Path) -> str | None:
     git_dir = _git_dir(path)
     return next((label for marker, label in _IN_PROGRESS.items() if (git_dir / marker).exists()), None)
 
@@ -155,7 +155,7 @@ async def read_state(
         key, _, url = line.partition(" ")
         name = key.removeprefix("remote.").removesuffix(".url")
         st.remotes[name] = parse_remote(name, url.strip())
-    st.in_progress = _in_progress(path)
+    st.in_progress = in_progress(path)
 
     names = {b.name for b in st.branches}
     # A fork kept only to push branches still follows its upstream's branch, so look at every remote.

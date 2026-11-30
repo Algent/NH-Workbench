@@ -32,6 +32,7 @@ def _repo_config(values: dict) -> RepoConfig:
 @dataclass
 class Config:
     root: Path
+    mirror_root: Path | None = None  # read-only copy of every repo of the daily build, see mirror.py
     org: str = "GTNewHorizons"
     concurrency: int = 8
     refresh_minutes: int = 15  # the UI rescans this often while it is open; 0 turns it off
@@ -140,6 +141,7 @@ def load(root: Path | None = None, path: Path | None = None) -> Config:
     try:
         return Config(
             root=Path(root or data.get("root") or Path.home() / "IdeaProjects").expanduser(),
+            mirror_root=Path(m).expanduser() if (m := data.get("mirror_root")) else None,
             org=str(data.get("org", "GTNewHorizons")),
             concurrency=max(1, int(data.get("concurrency", 8))),
             refresh_minutes=max(0, int(data.get("refresh_minutes", 15))),

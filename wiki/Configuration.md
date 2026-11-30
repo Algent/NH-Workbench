@@ -19,6 +19,7 @@ Linux follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` when set. Folders from befo
 | Setting | Default | |
 |---|---|---|
 | `root` | `~/IdeaProjects` | Folder holding the checkouts (also `--root PATH`) |
+| `mirror_root` | none | Folder of the [source mirror](Source-Mirror) (also `mirror --path PATH`) |
 | `org` | `GTNewHorizons` | Its repos form the `gtnh` group; All PRs lists its PRs |
 | `refresh_minutes` | `15` | The UI rescans this often; `0` turns it off |
 | `clone_protocol` | `ssh` | `ssh` or `https`, for clones and the fork remotes PR checkout adds. Existing remotes are left alone |

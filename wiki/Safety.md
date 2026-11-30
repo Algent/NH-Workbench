@@ -43,3 +43,9 @@ remote, and PRs are looked up in both repos.
 
 Only `*.jar` files directly in `build/libs` of checkouts with a remote in the org are deleted, for good (not to
 the recycle bin); the next build makes them again.
+
+## Source mirror
+
+`mirror sync` is the one command that throws local changes away, and only in the mirror folder: never in the
+checkouts folder, and never in a folder of repos it did not sync before unless told to with `--adopt`. See
+[Source mirror](Source-Mirror).

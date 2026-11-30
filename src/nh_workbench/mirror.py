@@ -1,0 +1,419 @@
+"""A read-only copy of every source repo the daily build ships, each on the branch the pack builds it from.
+
+The folder is separate from the checkouts people work in: a sync throws away whatever changed in it (local edits,
+commits, other branches), so it always matches GitHub. Agents read and search it; nobody works in it.
+"""
+
+import asyncio
+import json
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from . import git
+from .models import PackEntry, PackInfo
+from .ops import run_all
+
+INDEX_JSON = "repos.json"  # also marks a folder as a mirror: sync refuses to adopt a folder of repos without it
+INDEX_MD = "INDEX.md"
+AGENT_FILES = ("CLAUDE.md", "AGENTS.md")
+REMOVED = "_removed"
+PUSH_URL = "READ-ONLY-MIRROR"  # pushing fails with "'READ-ONLY-MIRROR' does not appear to be a git repository"
+START = "<!-- nh-workbench mirror: start (rewritten by every sync, write your own notes outside) -->"
+END = "<!-- nh-workbench mirror: end -->"
+HOOK = """#!/bin/sh
+echo "Read-only mirror kept by nh-workbench mirror sync: commit in your own checkout instead." >&2
+exit 1
+"""
+
+
+class MirrorError(Exception):
+    pass
+
+
+@dataclass
+class Target:
+    """One repo to mirror; a repo can ship several mods."""
+
+    folder: str
+    repo: str  # owner/name
+    url: str
+    branch: str | None  # None: the repository default
+    mods: dict[str, str] = field(default_factory=dict)  # mod name -> version in the daily
+    private: bool = False
+
+    @property
+    def key(self) -> str:
+        return f"github.com/{self.repo}".lower()
+
+
+@dataclass
+class RepoResult:
+    target: Target
+    kind: str  # cloned | updated | current | failed
+    text: str = ""
+    branch: str = ""
+    commit: str = ""
+    commits: int = 0  # new commits since the last sync
+    discarded: int = 0  # local changes thrown away
+
+
+@dataclass
+class Report:
+    results: list[RepoResult] = field(default_factory=list)
+    extra: list[str] = field(default_factory=list)  # folders not in the daily any more
+    moved: list[str] = field(default_factory=list)  # of those, moved to _removed
+
+    def count(self, kind: str) -> int:
+        return sum(1 for r in self.results if r.kind == kind)
+
+    @property
+    def failed(self) -> list[RepoResult]:
+        return [r for r in self.results if r.kind == "failed"]
+
+    @property
+    def summary(self) -> str:
+        parts = [f"{self.count(k)} {k}" for k in ("cloned", "updated", "current", "failed") if self.count(k)]
+        discarded = sum(1 for r in self.results if r.discarded)
+        if discarded:
+            parts.append(f"local changes thrown away in {discarded}")
+        if self.extra:
+            gone = f"{len(self.moved)} moved to {REMOVED}" if self.moved else "kept, --prune moves them"
+            parts.append(f"{len(self.extra)} no longer in the daily ({gone})")
+        return ", ".join(parts) or "nothing to do"
+
+
+def targets(entries: Iterable[PackEntry]) -> list[Target]:
+    """The repos the daily build ships from public source, one per repository."""
+    found: dict[str, Target] = {}
+    for e in entries:
+        if not e.version or not e.repo or e.closed or e.host != "github.com":
+            continue
+        key = (e.key or "").lower()
+        if key not in found:
+            name = e.repo.partition("/")[2]
+            url = git.clone_url(e.host, e.repo, "https")  # no account needed, and nothing is ever pushed
+            found[key] = Target(name, e.repo, url, e.branch, private=e.private)
+        found[key].mods[e.name] = e.version
+    return sorted(found.values(), key=lambda t: t.folder.lower())
+
+
+def is_mirror(root: Path) -> bool:
+    return (root / INDEX_JSON).is_file()
+
+
+def _repos_in(root: Path) -> list[Path]:
+    try:
+        return sorted(p for p in root.iterdir() if p.is_dir() and p.name[0] not in "._" and (p / ".git").exists())
+    except OSError:
+        return []
+
+
+def check_root(root: Path, work_root: Path | None, adopt: bool = False) -> None:
+    """Refuse folders where a sync could destroy work: the checkouts folder, or repos not synced before."""
+    if work_root is not None and root.resolve() == work_root.resolve():
+        raise MirrorError(f'"{root}" is the folder with your checkouts: the mirror needs a folder of its own')
+    if root.exists() and not root.is_dir():
+        raise MirrorError(f'"{root}" is not a folder')
+    if not is_mirror(root) and _repos_in(root) and not adopt:
+        raise MirrorError(
+            f'"{root}" holds repos but was never synced as a mirror. A sync resets every repo in it to GitHub, '
+            "throwing away local changes. Pass --adopt to take it over."
+        )
+
+
+async def _local_keys(paths: list[Path]) -> dict[str, Path]:
+    async def one(path: Path) -> tuple[str | None, Path]:
+        res = await git.git(path, "config", "--get", "remote.origin.url")
+        return (git.remote_key(res.out.strip()) if res.ok else None), path
+
+    return {key: path for key, path in await asyncio.gather(*(one(p) for p in paths)) if key}
+
+
+async def _guard(path: Path) -> None:
+    """Make pushing and committing fail, should anyone try."""
+    await git.git(path, "config", "remote.origin.pushurl", PUSH_URL)
+    res = await git.git(path, "rev-parse", "--git-path", "hooks")
+    hooks = path / res.out.strip() if res.ok and res.out.strip() else path / ".git" / "hooks"
+    try:
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "pre-commit").write_text(HOOK, encoding="utf-8", newline="\n")
+    except OSError:
+        pass
+
+
+async def _remote_branch(path: Path, target: Target) -> str | None:
+    if target.branch:
+        return target.branch
+    # The default branch can be renamed: ask GitHub each time rather than trusting origin/HEAD from the clone.
+    await git.git(path, "remote", "set-head", "origin", "--auto")
+    res = await git.git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    return (res.out.strip().removeprefix("origin/") or None) if res.ok else None
+
+
+async def _sha(path: Path) -> str:
+    res = await git.git(path, "rev-parse", "-q", "--verify", "HEAD")
+    return res.out.strip() if res.ok else ""
+
+
+async def update(target: Target, path: Path, moved_from: str = "") -> RepoResult:
+    """Fetch, then put the repo on the pack's branch exactly as origin has it, whatever was there. moved_from: the
+    repo the folder held until now, when the pack switched to another one under the same name (a fork taken over
+    by the org): origin is pointed at the new one first."""
+    if moved_from:
+        res = await git.git(path, "remote", "set-url", "origin", target.url)
+        if not res.ok:
+            return RepoResult(target, "failed", f"could not point origin at {target.repo}: {res.message}")
+    await _guard(path)
+    res = await git.git(path, "fetch", "--prune", "--prune-tags", "--tags", "--force", "origin", timeout=600)
+    if not res.ok:
+        return RepoResult(target, "failed", f"fetch: {res.message}")
+    branch = await _remote_branch(path, target)
+    if not branch or not (await git.git(path, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}")).ok:
+        return RepoResult(target, "failed", f"branch {branch or '(default)'} not found on origin")
+
+    before, head = await asyncio.gather(_sha(path), git.git(path, "symbolic-ref", "-q", "--short", "HEAD"))
+    status = await git.git(path, "status", "--porcelain")
+    discarded = len(status.out.splitlines()) if status.ok else 0
+    if op := git.in_progress(path):  # a half-done operation blocks the checkout
+        await git.git(path, op, "reset" if op == "bisect" else "--abort")
+    res = await git.git(path, "checkout", "--force", "-B", branch, "--track", f"origin/{branch}", timeout=300)
+    if not res.ok:
+        return RepoResult(target, "failed", f"checkout {branch}: {res.message}")
+    await git.git(path, "clean", "-ffd")  # untracked files; ignored ones (build output) stay, rg skips them anyway
+
+    local = await git.git(path, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    others = [b for b in local.out.splitlines() if b and b != branch]
+    if others:
+        await git.git(path, "branch", "-D", *others)
+
+    after = await _sha(path)
+    commits = 0
+    if before and before != after:
+        count = await git.git(path, "rev-list", "--count", f"{before}..{after}")
+        commits = int(count.out) if count.ok and count.out.strip().isdigit() else 0
+    moved = before != after or head.out.strip() != branch or bool(moved_from)
+    notes = [f"source moved from {moved_from}"] if moved_from else []
+    if head.out.strip() != branch:
+        notes.append(f"was on {head.out.strip() or 'a detached HEAD'}")
+    if others:
+        notes.append(f"deleted {len(others)} local branch{'es' if len(others) > 1 else ''}")
+    text = ", ".join(([f"+{commits}"] if commits else []) + notes)
+    return RepoResult(target, "updated" if moved else "current", text, branch, after, commits, discarded)
+
+
+async def clone(target: Target, path: Path) -> RepoResult:
+    res = await git.clone(target.url, path, target.branch)
+    if not res.ok:
+        why = git.clone_error(res)
+        return RepoResult(
+            target, "failed", why + (" (private repo: your account needs access)" if target.private else "")
+        )
+    await _guard(path)
+    branch = await git.git(path, "symbolic-ref", "-q", "--short", "HEAD")
+    return RepoResult(target, "cloned", "", branch.out.strip(), await _sha(path))
+
+
+async def sync(
+    entries: Iterable[PackEntry],
+    root: Path,
+    concurrency: int = 8,
+    prune: bool = False,
+    on_done: Callable[[RepoResult], None] | None = None,
+) -> Report:
+    root.mkdir(parents=True, exist_ok=True)
+    wanted = targets(entries)
+    local = await _local_keys(_repos_in(root))
+    keys = {t.key for t in wanted}
+    # Folders holding a repo the daily no longer ships, by name: the pack may now ship another repo of that name.
+    stale = {p.name.lower(): (k, p) for k, p in local.items() if k not in keys}
+    taken_over: set[str] = set()
+
+    async def one(target: Target) -> RepoResult:
+        path = local.get(target.key)
+        old = stale.get(target.folder.lower())
+        if path is not None:
+            result = await update(target, path)
+            target.folder = path.name  # a renamed repo keeps its folder
+        elif old is not None:
+            taken_over.add(old[0])
+            result = await update(target, old[1], old[0].partition("/")[2])
+            target.folder = old[1].name
+        elif (root / target.folder).exists():
+            result = RepoResult(target, "failed", f'folder "{target.folder}" is taken by something else')
+        else:
+            result = await clone(target, root / target.folder)
+        if on_done:
+            on_done(result)
+        return result
+
+    report = Report(await run_all(wanted, one, concurrency))
+    report.extra = sorted(p.name for k, p in local.items() if k not in keys and k not in taken_over)
+    if prune and report.extra:
+        (root / REMOVED).mkdir(exist_ok=True)
+        for name in report.extra:
+            dest = root / REMOVED / name
+            if not dest.exists():
+                try:
+                    (root / name).rename(dest)
+                    report.moved.append(name)
+                except OSError:
+                    pass
+    return report
+
+
+# Files at the root, for people and agents.
+
+
+def _index_rows(report: Report) -> list[dict]:
+    return [
+        {
+            "folder": r.target.folder,
+            "repo": r.target.repo,
+            "url": f"https://github.com/{r.target.repo}",
+            "branch": r.branch or r.target.branch or "",
+            "commit": r.commit,
+            "mods": r.target.mods,
+            "status": r.kind,
+            **({"error": r.text} if r.kind == "failed" else {}),
+        }
+        for r in sorted(report.results, key=lambda r: r.target.folder.lower())
+    ]
+
+
+def _guide(info: PackInfo, report: Report, when: str) -> str:
+    branches = sorted({r.branch for r in report.results if r.branch and r.branch not in ("master", "main")})
+    other = f" A few follow another branch ({', '.join(branches)})." if branches else ""
+    build = f"daily build {info.daily_build}, " if info.daily_build else ""
+    return f"""# GTNH source repos (read-only mirror)
+
+Every public source repo the GT New Horizons daily build ships ({len(report.results)} repos), each checked out on
+the branch the pack builds it from: mostly `master` or `main`.{other} Refreshed by `nh-workbench mirror sync`
+(last: {when}, {build}config {info.daily_config or "?"}).
+
+## Rules
+
+- **Read only.** Never edit, commit, stash or create branches here: the next sync resets every repo to GitHub
+  and throws local changes away. To change a mod, work in its checkout in the usual projects folder.
+- Use it to read and search code across the whole pack: how mods use an API, who calls a method, where a block,
+  item, recipe or config option comes from, how another mod solved the same problem.
+
+## Searching
+
+- Use ripgrep (`rg`), from this folder for the whole pack or from one repo folder. It skips build output (each
+  repo's `.gitignore`) and `{REMOVED}/`. Do not use `grep -r` or `find` over the whole folder: it is huge.
+- Examples: `rg -n "implements IWailaDataProvider" -g "*.java"`, `rg -l "GT_Values.RA" --type java`,
+  `rg -n "registerBlock\\(" GT5-Unofficial/src`, `rg --files -g "*.lang" | rg en_US`.
+- Narrow first with `rg -l` (file names only) or `-g "!**/test/**"`, then read the files.
+
+## Finding a mod
+
+- `{INDEX_MD}` lists each folder with its repo, branch and the version the daily ships; `{INDEX_JSON}` has the same
+  as data. Mod names and folder names differ sometimes: look a mod up there.
+- The code here is the branch tip, which can be ahead of what the daily ships. The shipped version is a tag:
+  `git -C <folder> diff <version> HEAD --stat`, `git -C <folder> show <version>:path/to/File.java`.
+- Full history is here: `git -C <folder> log`, `log -S "text"`, `blame`, `tag --sort=-creatordate`.
+"""
+
+
+def _index_md(info: PackInfo, report: Report, when: str) -> str:
+    lines = [
+        "# Repos in the mirror",
+        "",
+        f"Synced {when}, daily config {info.daily_config or '?'}. Mods: version the daily ships.",
+        "",
+        "| Folder | Repo | Branch | Mods |",
+        "|---|---|---|---|",
+    ]
+    for row in _index_rows(report):
+        mods = ", ".join(f"{name} {version}" for name, version in sorted(row["mods"].items()))
+        branch = row["branch"] + (" (sync failed)" if row["status"] == "failed" else "")
+        lines.append(f"| {row['folder']} | [{row['repo']}]({row['url']}) | {branch} | {mods} |")
+    if report.extra:
+        lines += ["", "No longer in the daily: " + ", ".join(report.extra)]
+    return "\n".join(lines) + "\n"
+
+
+def _put_managed(path: Path, text: str) -> None:
+    """Write text between the markers, keeping whatever the user wrote around them."""
+    block = f"{START}\n{text.rstrip()}\n{END}\n"
+    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if START in old and END in old:
+        head, _, rest = old.partition(START)
+        _, _, tail = rest.partition(END)
+        new = head + block.rstrip("\n") + tail
+    else:
+        new = block + ("\n" + old if old else "")
+    path.write_text(new, encoding="utf-8", newline="\n")
+
+
+def write_index(root: Path, info: PackInfo, report: Report, now: datetime | None = None) -> None:
+    when = (now or datetime.now(UTC)).astimezone().strftime("%Y-%m-%d %H:%M")
+    data = {
+        "synced": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
+        "daily_config": info.daily_config,
+        "daily_build": info.daily_build,
+        "repos": _index_rows(report),
+        "not_in_daily": report.extra,
+    }
+    (root / INDEX_JSON).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (root / INDEX_MD).write_text(_index_md(info, report, when), encoding="utf-8", newline="\n")
+    guide = _guide(info, report, when)
+    for name in AGENT_FILES:
+        _put_managed(root / name, guide)
+    ignore = root / ".ignore"  # read by rg: keep the old repos out of searches from the root
+    lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.is_file() else []
+    if f"{REMOVED}/" not in lines:
+        ignore.write_text("\n".join([*lines, f"{REMOVED}/"]) + "\n", encoding="utf-8", newline="\n")
+
+
+# Claude Code: the folder as an extra working directory, and a pointer in the user's CLAUDE.md.
+
+MEMORY_START = "<!-- nh-workbench mirror pointer: start -->"
+MEMORY_END = "<!-- nh-workbench mirror pointer: end -->"
+
+
+def _memory_text(root: Path) -> str:
+    return (
+        f"## GTNH source mirror\n\n"
+        f"A read-only copy of every repo the GTNH daily build ships is in `{root}`, each on the branch the pack\n"
+        f"uses. For anything GTNH or Minecraft 1.7.10 modding, search it with `rg` to see how mods really do\n"
+        f"things. Read `{root / 'CLAUDE.md'}` before the first use; never change anything in it."
+    )
+
+
+def setup_claude(root: Path, claude_dir: Path, memory: bool = True) -> list[str]:
+    """Add root to additionalDirectories in Claude Code's user settings and, with memory, point the user's
+    CLAUDE.md at it. Returns what changed; running it again changes nothing."""
+    changed = []
+    settings = claude_dir / "settings.json"
+    try:
+        data = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
+    except ValueError as e:
+        raise MirrorError(f'Could not read "{settings}": {e}') from e
+    if not isinstance(data, dict):
+        raise MirrorError(f'"{settings}" does not hold a JSON object')
+    perms = data.setdefault("permissions", {})
+    dirs = perms.setdefault("additionalDirectories", [])
+    wanted = root.resolve()
+    if not any(Path(d).expanduser().resolve() == wanted for d in dirs if isinstance(d, str)):
+        dirs.append(root.resolve().as_posix())
+        claude_dir.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+        changed.append(f'added "{wanted}" to permissions.additionalDirectories in "{settings}"')
+    if memory:
+        path = claude_dir / "CLAUDE.md"
+        old = path.read_text(encoding="utf-8") if path.is_file() else ""
+        block = f"{MEMORY_START}\n{_memory_text(wanted)}\n{MEMORY_END}"
+        if MEMORY_START in old and MEMORY_END in old:
+            head, _, rest = old.partition(MEMORY_START)
+            _, _, tail = rest.partition(MEMORY_END)
+            new = head + block + tail
+        else:
+            new = old.rstrip("\n") + ("\n\n" if old.strip() else "") + block + "\n"
+        if new != old:
+            claude_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text(new, encoding="utf-8", newline="\n")
+            changed.append(f'pointed "{path}" at the mirror')
+    return changed

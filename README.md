@@ -8,6 +8,7 @@ Keeps a folder full of GTNH mod checkouts under control:
 - your PRs, your review requests, and every open PR of the org, sortable by size
 - where each repo stands in the pack: daily and release versions, what still needs a backport
 - clone missing pack mods, download the closed-source jars
+- keep a read-only copy of every repo of the daily build, for searching the whole pack (and for agents)
 - read spark profiles as text, for people and coding agents
 - in the terminal, in a desktop window, or in a browser tab, with the same tabs and keys
 
@@ -57,6 +58,8 @@ to the new ones (unless those already exist) and updates the installed skill. Th
 - [Command line](https://github.com/Algent/NH-Workbench/wiki/Command-Line): every command and its options
 - [spark profiles](https://github.com/Algent/NH-Workbench/wiki/Spark-Profiles): lag and memory reports as
   text, and the skill for Claude Code, Codex and OpenCode
+- [Source mirror](https://github.com/Algent/NH-Workbench/wiki/Source-Mirror): a read-only copy of every repo of
+  the daily build, kept on the pack's branches, for you and coding agents to search
 - [What the tool will and won't do](https://github.com/Algent/NH-Workbench/wiki/Safety): pull, branch
   cleanup, PR checkout, worktrees, forks
 - [Pack and GitHub data](https://github.com/Algent/NH-Workbench/wiki/Pack-and-GitHub-Data): where the versions

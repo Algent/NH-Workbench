@@ -2,6 +2,7 @@
 # others: https://github.com/Algent/NH-Workbench/wiki/Configuration). Everything is optional.
 
 # root = "C:/Users/you/IdeaProjects"   # folder holding the checkouts
+# mirror_root = "C:/Users/you/Dev/NH_Repos_RO"  # read-only copy of the daily's repos (nh-workbench mirror sync)
 # org = "GTNewHorizons"                # its repos form the "gtnh" group; the All PRs tab lists its PRs
 # refresh_minutes = 15                 # the UI rescans this often, 0 turns it off
 # clone_protocol = "ssh"              # or "https": URLs for new clones and fork remotes
