@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import git, mirror_extra
+from . import config, git, mirror_extra, pack
+from .config import Config
 from .models import PackEntry, PackInfo
 from .ops import run_all
 
@@ -121,13 +122,28 @@ def _repos_in(root: Path) -> list[Path]:
         return []
 
 
+def needs_adopt(root: Path) -> bool:
+    """The folder holds repos but was never synced: a sync would reset them."""
+    return not is_mirror(root) and bool(_repos_in(root))
+
+
+def last_sync(root: Path) -> tuple[str, int] | None:
+    """When the mirror was last synced (local time) and how many repos it has, from repos.json."""
+    try:
+        data = json.loads((root / INDEX_JSON).read_text(encoding="utf-8"))
+        when = datetime.fromisoformat(data["synced"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        return when, len(data.get("repos", []))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def check_root(root: Path, work_root: Path | None, adopt: bool = False) -> None:
     """Refuse folders where a sync could destroy work: the checkouts folder, or repos not synced before."""
     if work_root is not None and root.resolve() == work_root.resolve():
         raise MirrorError(f'"{root}" is the folder with your checkouts: the mirror needs a folder of its own')
     if root.exists() and not root.is_dir():
         raise MirrorError(f'"{root}" is not a folder')
-    if not is_mirror(root) and _repos_in(root) and not adopt:
+    if needs_adopt(root) and not adopt:
         raise MirrorError(
             f'"{root}" holds repos but was never synced as a mirror. A sync resets every repo in it to GitHub, '
             "throwing away local changes. Pass --adopt to take it over."
@@ -433,6 +449,82 @@ def write_index(root: Path, info: PackInfo, report: Report, now: datetime | None
     lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.is_file() else []
     if missing := [line for line in IGNORE if line not in lines]:
         ignore.write_text("\n".join([*lines, *missing]) + "\n", encoding="utf-8", newline="\n")
+
+
+# A whole sync, as the CLI and both UIs run it.
+
+
+@dataclass
+class Options:
+    prune: bool = False
+    adopt: bool = False
+    closed: bool = True
+    minecraft: bool = True
+    refresh_minecraft: bool = False
+
+
+@dataclass
+class Outcome:
+    report: Report
+    lines: list[tuple[str, str]]  # (Rich colour, text): green, cyan, yellow, red (a failure) or dim
+    summary: str
+
+    @property
+    def failed(self) -> bool:
+        return any(colour == "red" for colour, _ in self.lines)
+
+
+Step = Callable[[str, int, int], None]  # label, done, total (0: no count)
+
+
+async def run_sync(cfg: Config, root: Path, opts: Options, on_step: Step | None = None) -> Outcome:
+    """Check the folder, load the daily manifest, sync the repos, then the jars and the Minecraft sources, and
+    rewrite the files at the root. Raises MirrorError or pack.PackError before anything changed."""
+    step = on_step or (lambda label, done, total: None)
+    check_root(root, cfg.root, opts.adopt)
+    step("Loading the daily manifest", 0, 0)
+    info = await pack.load(cfg, force=True)
+    total = len(targets(info.entries))
+    done = 0
+
+    def advance(_: RepoResult) -> None:
+        nonlocal done
+        done += 1
+        step("Syncing repos", done, total)
+
+    step("Syncing repos", 0, total)
+    report = await sync(info.entries, root, cfg.concurrency, opts.prune, advance)
+    colours = {"cloned": "green", "updated": "cyan", "failed": "red"}
+    lines: list[tuple[str, str]] = []
+    for r in sorted(report.results, key=lambda r: r.target.folder.lower()):
+        if r.kind in colours:
+            branch = f" ({r.branch})" if r.branch and r.branch not in ("master", "main") else ""
+            lines.append((colours[r.kind], f"{r.kind} {r.target.folder}{branch}{f' {r.text}' if r.text else ''}"))
+        if r.discarded:
+            lines.append(("yellow", f"reset {r.target.folder}: {r.discarded} local change(s) thrown away"))
+    for name in report.extra:
+        lines.append(("dim", f"{name}: {f'moved to {REMOVED}' if name in report.moved else 'no longer in the daily'}"))
+
+    closed_folder = mirror_extra.CLOSED
+    if opts.closed:
+        step("Downloading closed-source jars", 0, 0)
+        jars = await mirror_extra.sync_closed(info.entries, root)
+        lines += [("green", f"downloaded {closed_folder}/{name}") for name in jars.downloaded]
+        lines += [("green", f"unpacked {closed_folder}/src/{name}") for name in jars.extracted]
+        lines += [("cyan", f"removed {closed_folder}/{name} (no longer shipped)") for name in jars.removed]
+        lines += [("red", f"failed {closed_folder}: {line}") for line in jars.failed]
+        lines.append(("dim", f"{closed_folder}: {jars.summary}"))
+    if opts.minecraft or opts.refresh_minecraft:
+        step(f"{mirror_extra.MINECRAFT}: checking the buildscript (a new one takes a few minutes)", 0, 0)
+        try:
+            text = await mirror_extra.minecraft_src(root, config.cache_dir(), opts.refresh_minecraft)
+            colour = "dim" if not text or text.startswith("kept") else "cyan"
+            lines.append((colour, f"{mirror_extra.MINECRAFT}: {text or 'current'}"))
+        except mirror_extra.ExtraError as e:
+            lines.append(("red", f"failed {mirror_extra.MINECRAFT}: {e}"))
+    step("Writing the index", 0, 0)
+    await asyncio.to_thread(write_index, root, info, report)
+    return Outcome(report, lines, f"{report.summary} in {root}")
 
 
 # Claude Code: the folder as an extra working directory, and a pointer in the user's CLAUDE.md.

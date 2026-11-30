@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
+from rich.text import Text
 
 from . import config, github, mirror, mirror_extra, ops, pack, render, spark
 from .config import Config
@@ -646,66 +647,32 @@ def mirror_sync(
     """Clone what is missing and reset every repo to the pack's branch on GitHub, throwing local changes away."""
     cfg: Config = ctx.obj
     root = _mirror_root(cfg, path)
+    opts = mirror.Options(prune, adopt, closed, minecraft, refresh_minecraft)
+
+    async def work() -> mirror.Outcome:
+        columns = (TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn())
+        with Progress(*columns, console=err, transient=True) as progress:
+            task = progress.add_task("Starting", total=None)
+
+            def step(label: str, done: int, total: int) -> None:
+                progress.update(task, description=label, completed=done, total=total or None)
+
+            return await mirror.run_sync(cfg, root, opts, step)
+
     try:
-        mirror.check_root(root, cfg.root, adopt)
+        outcome = asyncio.run(work())
     except mirror.MirrorError as e:
         err.print(f"[bold red]{e}")
         raise typer.Exit(2) from e
-
-    extras: list[tuple[str, str]] = []  # (colour, line)
-
-    async def work() -> tuple[PackInfo, mirror.Report]:
-        with err.status("Loading the daily manifest..."):
-            info = await pack.load(cfg, force=True)
-        total = len(mirror.targets(info.entries))
-        columns = (TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn())
-        with Progress(*columns, console=err, transient=True) as progress:
-            task = progress.add_task("Syncing", total=total)
-            report = await mirror.sync(info.entries, root, cfg.concurrency, prune, lambda _: progress.advance(task))
-        if closed:
-            with err.status("Closed-source jars..."):
-                jars = await mirror_extra.sync_closed(info.entries, root)
-            for name in jars.downloaded:
-                extras.append(("green", f"downloaded {mirror_extra.CLOSED}/{name}"))
-            for name in jars.extracted:
-                extras.append(("green", f"unpacked {mirror_extra.CLOSED}/src/{name}"))
-            for name in jars.removed:
-                extras.append(("cyan", f"removed {mirror_extra.CLOSED}/{name} (no longer shipped)"))
-            extras.extend(("red", f"failed {mirror_extra.CLOSED}: {line}") for line in jars.failed)
-            extras.append(("dim", f"{mirror_extra.CLOSED}: {jars.summary}"))
-        if minecraft or refresh_minecraft:
-            with err.status(f"{mirror_extra.MINECRAFT}: checking the buildscript (a new one takes a few minutes)..."):
-                try:
-                    text = await mirror_extra.minecraft_src(root, config.cache_dir(), refresh_minecraft)
-                    colour = "dim" if not text or text.startswith("kept") else "cyan"
-                    extras.append((colour, f"{mirror_extra.MINECRAFT}: {text or 'current'}"))
-                except mirror_extra.ExtraError as e:
-                    extras.append(("red", f"failed {mirror_extra.MINECRAFT}: {e}"))
-        return info, report
-
-    try:
-        info, report = asyncio.run(work())
     except pack.PackError as e:
         err.print(f"[bold red]{e}")
         raise typer.Exit(1) from e
-    mirror.write_index(root, info, report)
-    colours = {"cloned": "green", "updated": "cyan", "failed": "red"}
-    for r in sorted(report.results, key=lambda r: r.target.folder.lower()):
-        if r.kind in colours:
-            branch = f" ({r.branch})" if r.branch and r.branch not in ("master", "main") else ""
-            text = f" {r.text}" if r.text else ""
-            out.print(f"[{colours[r.kind]}]{r.kind}[/] {r.target.folder}{branch}{text}")
-        if r.discarded:
-            out.print(f"[yellow]reset[/] {r.target.folder}: {r.discarded} local change(s) thrown away")
-    for name in report.extra:
-        where = f"moved to {mirror.REMOVED}" if name in report.moved else "no longer in the daily"
-        out.print(f"[dim]{name}: {where}")
-    for colour, line in extras:
-        out.print(f"[{colour}]{line}[/]")
-    out.print(f"[dim]{report.summary} in {root}")
+    for colour, line in outcome.lines:
+        out.print(Text(line, colour))
+    out.print(f"[dim]{outcome.summary}")
     if not path and not cfg.mirror_root:
         out.print(f'[dim]Set mirror_root = "{root.as_posix()}" in "{config.config_path()}" to drop --path.')
-    raise typer.Exit(1 if report.failed or any(c == "red" for c, _ in extras) else 0)
+    raise typer.Exit(1 if outcome.failed else 0)
 
 
 @mirror_app.command("setup-claude")

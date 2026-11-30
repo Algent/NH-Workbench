@@ -196,3 +196,22 @@ def test_cli_needs_a_mirror_folder(sandbox, monkeypatch):
     assert res.exit_code == 2 and "--path" in res.output
     res = runner.invoke(app, ["--root", str(sandbox.root), "mirror", "sync", "--path", str(sandbox.root)])
     assert res.exit_code == 2 and "checkouts" in res.output
+
+
+async def test_run_sync_reports_its_steps_and_writes_the_index(remote, monkeypatch):
+    from nh_workbench import pack
+    from nh_workbench.config import Config
+
+    async def fake_load(cfg, force=False):
+        return PackInfo(entries=[entry("Mod")], daily_config="2.8.0-nightly-99")
+
+    monkeypatch.setattr(pack, "load", fake_load)
+    cfg = Config(root=remote.root)
+    steps = []
+    opts = mirror.Options(closed=False, minecraft=False)
+    outcome = await mirror.run_sync(cfg, remote.mirror, opts, lambda *step: steps.append(step))
+    assert outcome.lines == [("green", "cloned Mod")] and not outcome.failed
+    assert ("Syncing repos", 1, 1) in steps and steps[-1] == ("Writing the index", 0, 0)
+    assert mirror.last_sync(remote.mirror)[1] == 1 and not mirror.needs_adopt(remote.mirror)
+    with pytest.raises(mirror.MirrorError, match="checkouts"):
+        await mirror.run_sync(cfg, remote.root, opts)

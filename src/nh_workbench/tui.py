@@ -32,10 +32,11 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import config, github, keys, ops, proc, render, skill
+from . import config, github, keys, mirror, mirror_extra, ops, proc, render, skill
 from .config import Config
 from .models import CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 from .views import (
+    ADOPT_TEXT,
     CHECKOUT_ACTIONS,
     HEADER_SORT,
     PACK_COLUMNS,
@@ -55,6 +56,7 @@ from .views import (
     clone_list,
     local_branch,
     mine_detail,
+    mirror_folder_problem,
     no_cleanup_note,
     org_detail,
     org_mark,
@@ -66,6 +68,7 @@ from .views import (
     repo_detail,
     repo_for,
     review_detail,
+    suggest_mirror_root,
     to_main_body,
     tool_behind,
     tool_entry,
@@ -340,6 +343,7 @@ class RepoApp(App[None]):
             name_of=lambda action: f"{keys.BY_ID[action].label} ({keys.hint(self.cfg, action)})",
         )
         self.root_override = root_override  # --root on the command line wins over the config file
+        self.mirror_adopt = False  # taking over a folder of repos never synced as a mirror was confirmed
         self.sort = "name"
         self.pr_sort = "updated"
         self.org_drafts = False
@@ -879,10 +883,73 @@ class RepoApp(App[None]):
             await self._clone_many_menu()
         elif key == "jars":
             await self.wb.download_jars()
+        elif key == "mirror":
+            await self._mirror_menu()
         elif key == "clean":
             await self._purge_jars()
         elif key == "skill":
             await self.install_skill_menu()
+
+    async def _mirror_menu(self) -> None:
+        if self.cfg.mirror_root is None and not await self._ask_mirror_root():
+            return
+        root = self.cfg.mirror_root
+        last = mirror.last_sync(root)
+        when = f"Last synced {last[0]}, {last[1]} repos." if last else "Not synced yet."
+        info = Text(f"{root}\n{when} Each sync resets every repo in it to GitHub: never work in it.", "dim")
+        busy = "a sync is running" if self.wb.mirroring else None
+        actions = [
+            ("s", "sync", "Sync: the repos, the closed-source jars and the Minecraft sources", busy),
+            ("p", "prune", f"Sync, and move the repos the daily no longer ships to {mirror.REMOVED}", busy),
+            ("m", "minecraft", f"Sync, and make {mirror_extra.MINECRAFT} again even when current", busy),
+            ("c", "claude", "Let Claude Code read it from every project", None if last else "sync it first"),
+            ("f", "folder", "Change the folder", busy),
+        ]
+        choice = await self.push_screen_wait(MenuScreen(Text("Source mirror", "bold"), actions, info))
+        if choice == "folder":
+            if await self._ask_mirror_root():
+                await self._mirror_menu()
+        elif choice == "claude":
+            try:
+                changed = mirror.setup_claude(root, skill.skills_dir("claude").parent)
+            except (mirror.MirrorError, OSError) as e:
+                self.notify(str(e), severity="error")
+                return
+            self.notify("; ".join(changed) + ". New sessions pick it up." if changed else "Already set up")
+        elif choice:
+            opts = mirror.Options(
+                prune=choice == "prune", adopt=self.mirror_adopt, refresh_minecraft=choice == "minecraft"
+            )
+            self._sync_mirror(root, opts)
+
+    @work(group="mirror")
+    async def _sync_mirror(self, root: Path, opts: mirror.Options) -> None:
+        outcome = await self.wb.sync_mirror(root, opts)
+        if outcome and not outcome.failed:
+            self.mirror_adopt = False
+
+    async def _ask_mirror_root(self) -> bool:
+        """Ask for the mirror's folder until it can hold it, then save it. False when cancelled."""
+        current = str(suggest_mirror_root(self.cfg))
+        hint = "A folder of its own (made when missing), not the folder with your checkouts."
+        while True:
+            folder = await self.push_screen_wait(PromptScreen("Source mirror folder", current, hint))
+            if not folder:
+                return False
+            path = Path(folder).expanduser()
+            current = folder
+            problem = mirror_folder_problem(self.cfg, path)
+            if problem:
+                self.notify(problem, severity="error")
+                continue
+            adopt = mirror.needs_adopt(path)
+            if adopt and not await self.push_screen_wait(ConfirmScreen(f'"{path}"', Text(ADOPT_TEXT))):
+                continue
+            break
+        if not self._save_setting(("mirror_root",), str(path), rescan=False):
+            return False
+        self.mirror_adopt = adopt
+        return True
 
     def _tool_status(self, key: str) -> str:
         return tool_status(key, self.cfg, self.entries, self.states.values())

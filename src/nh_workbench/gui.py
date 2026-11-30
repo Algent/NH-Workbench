@@ -927,6 +927,7 @@ class MainWindow(QMainWindow):
         self.tools.proxy.sort(-1)  # back to the terminal UI's order
         self.tools.fit_columns()
         self.spark_window = None
+        self.mirror_window = None
         self.tables = {"mine": self.mine, "reviews": self.reviews, "org": self.org, "pack": self.pack}
         self.tables["tools"] = self.tools
         self.stack = QStackedWidget()
@@ -1471,10 +1472,24 @@ class MainWindow(QMainWindow):
         elif key == "jars":
             if self._start("Downloading closed-source jars", []) is not None:
                 self.run(self.wb.download_jars())
+        elif key == "mirror":
+            self._tool_mirror()
         elif key == "clean":
             self._tool_clean()
         elif key == "skill":
             self._tool_skill()
+
+    def _tool_mirror(self) -> None:
+        from .gui_mirror import MirrorWindow
+
+        first = self.mirror_window is None
+        if first:
+            self.mirror_window = MirrorWindow(self)
+        self.mirror_window.show()
+        self.mirror_window.raise_()
+        self.mirror_window.activateWindow()
+        if first and self.cfg.mirror_root is None:  # first use: the folder before anything else
+            self.mirror_window.choose_folder()
 
     def _tool_clone(self) -> None:
         protocol, org = self.cfg.clone_protocol, self.cfg.org

@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import github, ops, pack, render, skill, views
+from . import github, mirror, ops, pack, render, skill, views
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 
@@ -50,6 +50,7 @@ class Workbench:
         self.unlinked = False  # pack data came in during a batch: link it to every repo when the batch ends
         self.tool: RepoState | None = None  # the tool's own checkout, once fetched at start
         self.tool_updated = False
+        self.mirroring = False
 
     @property
     def entries(self) -> list[PackEntry]:
@@ -344,6 +345,30 @@ class Workbench:
             for line in report.failed:
                 self.notify(line, "error")
             self.notify(f"{report.summary} in {folder}", "warning" if report.failed else "information")
+
+    async def sync_mirror(
+        self, root: Path, opts: mirror.Options, on_step: mirror.Step | None = None
+    ) -> mirror.Outcome | None:
+        """Sync the source mirror, failures and the summary told as messages. Progress goes to on_step, else to
+        the UI's progress strip. None when another one is running; a refusal or a manifest that does not load
+        comes back as an outcome with that one failure line."""
+        if self.mirroring:
+            self.notify("The mirror sync is still running", "warning")
+            return None
+        self.mirroring = True
+        try:
+            async with self.job() if on_step is None else contextlib.nullcontext():
+                outcome = await mirror.run_sync(self.cfg, root, opts, on_step or self.on_progress)
+        except (mirror.MirrorError, pack.PackError) as e:
+            self.notify(f"Mirror: {e}", "error")
+            return mirror.Outcome(mirror.Report(), [("red", str(e))], "nothing synced")
+        finally:
+            self.mirroring = False
+        failures = [text for colour, text in outcome.lines if colour == "red"]
+        for text in failures[:FAILURES_SHOWN]:
+            self.notify(f"Mirror: {text}", "error")
+        self.notify(f"Mirror: {outcome.summary}", "warning" if failures else "information")
+        return outcome
 
     async def delete_jars(self, files: list[Path]) -> None:
         async with self.job():

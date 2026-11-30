@@ -295,7 +295,7 @@ def test_tools_tab(window, monkeypatch, tmp_path):
     tools = window.tab_index("tools")
     assert window.tabs.tabText(tools) == "Tools"
     window.tabs.setCurrentIndex(tools)
-    assert [window.tools.proxy.index(r, 0).data() for r in range(5)][:2] == ["spark profiles", "Clone missing repos"]
+    assert [window.tools.proxy.index(r, 0).data() for r in range(6)][:2] == ["spark profiles", "Clone missing repos"]
     window.tools.selectRow(2)
     assert window._selected_tool() == "jars" and "Closed-source mods in the pack: 1" in window.detail.toPlainText()
 
@@ -315,18 +315,60 @@ def test_tools_tab(window, monkeypatch, tmp_path):
     monkeypatch.setattr(ops, "built_jars", lambda states, org: [(window.model.rows[0], [jar])])
     asked = []
     monkeypatch.setattr(window, "_confirm", lambda title, text, details="": asked.append(title) or True)
-    window.tools.selectRow(3)
+    window.tools.selectRow(4)
     window.tools.activated.emit(window.tools.currentIndex())
     wait_for(lambda: not jar.exists() and not window.running)
     assert asked and asked[0].startswith("Delete 1 built jars")
 
     installs = []
     monkeypatch.setattr(skill, "install", lambda dest, agent: installs.append(agent) or (tmp_path / agent, None))
-    window.tools.selectRow(4)
+    window.tools.selectRow(5)
     QTimer.singleShot(200, lambda: QTest.keyClick(QApplication.activePopupWidget(), Qt.Key.Key_1))
     window.tools.activated.emit(window.tools.currentIndex())
     wait_for(lambda: installs and not window.running)
     assert installs == [next(iter(skill.AGENTS))] and "Skill installed" in window.message.text()
+
+
+def test_mirror_window_asks_its_folder_then_shows_the_sync(window, monkeypatch, tmp_path):
+    import threading
+
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from nh_workbench import config, mirror
+
+    monkeypatch.setattr(config, "config_path", lambda: tmp_path / "user" / "config.toml")
+    folder = tmp_path / "mirror"
+    folder.mkdir()
+    picks = [str(window.cfg.root), str(folder)]  # the checkouts first: refused, asked again
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: picks.pop(0))
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warned.append(text))
+    gate, runs = threading.Event(), []
+
+    async def fake_run(cfg, root, opts, on_step=None):
+        runs.append((root, opts))
+        on_step("Syncing repos", 1, 2)
+        await asyncio.to_thread(gate.wait, 10)
+        return mirror.Outcome(mirror.Report(), [("green", "cloned Mod")], f"1 cloned in {root}")
+
+    monkeypatch.setattr(mirror, "run_sync", fake_run)
+    loaded(window)
+    window._open_tool("mirror")
+    mw = window.mirror_window
+    try:
+        assert window.cfg.mirror_root == folder and "checkouts" in warned[0]
+        assert config.load(window.cfg.root).mirror_root == folder
+        mw.prune.setChecked(True)
+        mw.sync.click()
+        wait_for(lambda: "Syncing repos" in mw.step.text())
+        assert mw.bar.isVisible() and not mw.sync.isEnabled() and mw.bar.value() == 1
+        gate.set()
+        wait_for(lambda: not mw.running)
+        assert mw.step.text().startswith("Done: 1 cloned") and "cloned Mod" in mw.log.toPlainText()
+        assert runs == [(folder, mirror.Options(prune=True))] and "Mirror: 1 cloned" in window.message.text()
+    finally:
+        gate.set()
+        mw.close()
 
 
 def test_spark_window(window, monkeypatch):

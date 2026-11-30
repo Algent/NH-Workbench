@@ -12,7 +12,7 @@ from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 
-from . import config, git, github, ops, pack, render, skill
+from . import config, git, github, mirror, ops, pack, render, skill
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 
@@ -70,6 +70,14 @@ TOOLS = [
         "Closed-source jars",
         "Download the jars of closed-source pack mods, where DreamAssemblerXXL expects them",
         "Into _GTNH_Closed_Source in the repo folder; jars already there are left alone. Same as `nh-workbench jars`.",
+    ),
+    (
+        "mirror",
+        "Source mirror",
+        "A read-only copy of every repo of the daily, for searching and for AI agents",
+        "A folder of its own with every repo the daily ships, on the pack's branches, plus the Minecraft and Forge"
+        " sources and the closed-source jars. Each sync resets the repos to GitHub. Asks for the folder the first"
+        " time. Same as `nh-workbench mirror sync`.",
     ),
     (
         "clean",
@@ -188,6 +196,12 @@ def tool_status(key: str, cfg: Config, entries: list[PackEntry], states: Iterabl
     if key == "jars":
         closed = sum(1 for e in entries if e.closed)
         return f"Closed-source mods in the pack: {closed}" if entries else "Pack data not loaded yet."
+    if key == "mirror":
+        if cfg.mirror_root is None:
+            return "No folder yet: asked when you open it."
+        last = mirror.last_sync(cfg.mirror_root)
+        when = f"last synced {last[0]}, {last[1]} repos" if last else "not synced yet"
+        return f"Folder: {cfg.mirror_root}, {when}."
     if key == "clean":
         found = ops.built_jars(states, cfg.org)
         files = [p for _, jars in found for p in jars]
@@ -199,6 +213,26 @@ def tool_status(key: str, cfg: Config, entries: list[PackEntry], states: Iterabl
         ]
         return ", ".join(found) + "."
     return ""
+
+
+def suggest_mirror_root(cfg: Config) -> Path:
+    return cfg.mirror_root or cfg.root.parent / "GTNH-Mirror"
+
+
+def mirror_folder_problem(cfg: Config, folder: Path) -> str | None:
+    """Why a folder cannot hold the mirror: the checkouts folder, or not a folder. Repos already in it are not a
+    problem here: ask with needs_adopt."""
+    try:
+        mirror.check_root(folder, cfg.root, adopt=True)
+    except mirror.MirrorError as e:
+        return str(e)
+    return None
+
+
+ADOPT_TEXT = (
+    "It holds repos but was never synced as a mirror. A sync resets every repo in it to GitHub, throwing local"
+    " changes away. Take it over?"
+)
 
 
 def action_shown(action: str, view: str, ide_off: bool = False, repo_selected: bool = True) -> bool:

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from textual.widgets import DataTable, Tabs
 
-from nh_workbench import github, pack, proc
+from nh_workbench import github, pack, proc, views
 from nh_workbench.models import PackEntry, PackInfo, PrInfo, ReviewItem
 from nh_workbench.tui import RepoApp
 
@@ -947,7 +947,7 @@ async def test_tools_tab_spark(sandbox, offline, monkeypatch, tmp_path):
         await settle(app, pilot)
         app.query_one(Tabs).active = "view-tools"
         await settle(app, pilot)
-        assert app.query_one("#tools", DataTable).row_count == 5 and "spark link" in detail_text(app)
+        assert app.query_one("#tools", DataTable).row_count == len(views.TOOLS) and "spark link" in detail_text(app)
         await pilot.press("enter")
         await pilot.pause()
         screen = app.screen
@@ -1266,3 +1266,56 @@ async def test_keys_screen_rebinds_and_saves(sandbox, offline, monkeypatch, tmp_
         menu = app.screen.query_one(OptionList)
         await rebind("fetch", "backspace")  # back to the default, out of the config file
         assert app.cfg.keys == {"quit": "Q"}
+
+
+async def test_tools_mirror_asks_for_its_folder_then_syncs(sandbox, offline, monkeypatch, tmp_path):
+    import json
+
+    from textual.widgets import Input
+
+    from nh_workbench import config, mirror
+    from nh_workbench.tui import MenuScreen, PromptScreen
+
+    cfg_file = tmp_path / "user" / "config.toml"
+    monkeypatch.setattr(config, "config_path", lambda: cfg_file)
+    runs = []
+
+    async def fake_run(cfg, root, opts, on_step=None):
+        runs.append((root, opts))
+        on_step("Syncing repos", 1, 1)
+        root.mkdir(parents=True, exist_ok=True)
+        index = {"synced": "2026-01-01T00:00:00+00:00", "repos": [{}]}
+        (root / mirror.INDEX_JSON).write_text(json.dumps(index), encoding="utf-8")
+        return mirror.Outcome(mirror.Report(), [("green", "cloned Mod")], f"1 cloned in {root}")
+
+    monkeypatch.setattr(mirror, "run_sync", fake_run)
+    app = RepoApp(sandbox.cfg, root_override=sandbox.root)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settle(app, pilot)
+        assert "No folder yet" in (await _mirror_status(app, pilot))
+        await open_tool(app, pilot, "mirror")
+        assert isinstance(app.screen, PromptScreen)
+        app.screen.query_one(Input).value = str(sandbox.root)  # the checkouts: refused, asked again
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, PromptScreen)
+        folder = tmp_path / "mirror"
+        app.screen.query_one(Input).value = str(folder)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, MenuScreen)
+        await pilot.press("p")
+        await settle(app, pilot)
+        assert runs == [(folder, mirror.Options(prune=True))]
+        assert config.load(sandbox.root, cfg_file).mirror_root == folder
+        assert any("Mirror: 1 cloned" in str(n.message) for n in app._notifications)
+        assert "1 repos" in await _mirror_status(app, pilot)
+
+
+async def _mirror_status(app, pilot) -> str:
+    app.query_one(Tabs).active = "view-tools"
+    await settle(app, pilot)
+    table = app.query_one("#tools", DataTable)
+    table.move_cursor(row=table.get_row_index("mirror"))
+    await pilot.pause()
+    return detail_text(app)

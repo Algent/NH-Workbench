@@ -55,6 +55,19 @@ uses, as deobfuscated dev jars (MCP names), with Thaumcraft's published sources 
 are release jars, so their Minecraft references use SRG names. Jars of versions the daily no longer ships are
 deleted; the rest of `src/` is left alone. `--no-closed` skips the step.
 
+## In the apps
+
+**Source mirror** on the Tools tab of both UIs runs the same sync. The first time, it asks for the folder and
+saves it as `mirror_root` in the config. It refuses your checkouts folder, and asks before taking over a folder
+of repos that was never synced as a mirror.
+
+- Desktop UI: a window of its own, with the folder, what to include (closed-source jars, Minecraft sources, making
+  them again, moving dropped repos to `_removed`), a progress bar for each step and what changed once done. It
+  only hides when closed: the sync keeps running, and opening it again shows it. **Let Claude Code read it** does
+  what `mirror setup-claude` does.
+- Terminal UI: a menu (sync, sync and prune, sync and make the Minecraft sources again, let Claude Code read it,
+  change the folder). The progress shows in the strip above the footer, failures and the summary as messages.
+
 ## Keeping it read-only
 
 Every repo gets a push URL that does not work and a `pre-commit` hook that refuses commits. Nothing stops someone

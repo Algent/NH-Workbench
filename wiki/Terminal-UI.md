@@ -22,7 +22,7 @@ on this computer.
 | Reviews | Open PRs asking for your review personally (`t` adds the ones that reach you through a team) |
 | All PRs | Every open PR of the org, marked when you wrote it, are asked to review it, or reviewed it |
 | Pack | Every mod of the current daily and the latest release, and whether it is checked out |
-| Tools | spark profiles, clone missing repos, closed-source jars, clean built jars, install the AI skill |
+| Tools | spark profiles, clone missing repos, closed-source jars, [source mirror](Source-Mirror#in-the-apps), clean built jars, install the AI skill |
 
 The panel at the bottom gives details on the selected line: branches and their PRs, the last commit, and the
 commits waiting on the release branch.
