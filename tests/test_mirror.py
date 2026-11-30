@@ -215,3 +215,43 @@ async def test_run_sync_reports_its_steps_and_writes_the_index(remote, monkeypat
     assert mirror.last_sync(remote.mirror)[1] == 1 and not mirror.needs_adopt(remote.mirror)
     with pytest.raises(mirror.MirrorError, match="checkouts"):
         await mirror.run_sync(cfg, remote.root, opts)
+
+
+async def test_run_sync_makes_the_minecraft_sources_meanwhile(remote, monkeypatch):
+    import asyncio
+
+    from nh_workbench import pack
+    from nh_workbench.config import Config
+
+    started, cancelled, gate = [], [], asyncio.Event()
+
+    async def fake_minecraft(root, cache, refresh=False):
+        started.append(True)
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return "made from ExampleMod"
+
+    async def fake_load(cfg, force=False):
+        await asyncio.sleep(0)
+        assert started  # running while the manifest loads
+        gate.set()
+        return PackInfo(entries=[entry("Mod")])
+
+    monkeypatch.setattr(mirror_extra, "minecraft_src", fake_minecraft)
+    monkeypatch.setattr(pack, "load", fake_load)
+    cfg = Config(root=remote.root)
+    outcome = await mirror.run_sync(cfg, remote.mirror, mirror.Options(closed=False))
+    assert ("cyan", f"{mirror_extra.MINECRAFT}: made from ExampleMod") in outcome.lines
+
+    async def failing_load(cfg, force=False):
+        await asyncio.sleep(0)
+        raise pack.PackError("offline")
+
+    gate.clear()
+    monkeypatch.setattr(pack, "load", failing_load)
+    with pytest.raises(pack.PackError):
+        await mirror.run_sync(cfg, remote.mirror, mirror.Options(closed=False))
+    assert cancelled == [True]

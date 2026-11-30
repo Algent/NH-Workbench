@@ -25,7 +25,7 @@ Each sync:
 - follows a mod whose source moved to a repo of the same name, such as a fork the org took over: the folder's
   `origin` is pointed at the new repo, and the line says where it came from
 - lists the repos the daily no longer ships; `--prune` moves them to `_removed`
-- downloads the closed-source jars and makes the Minecraft sources (below)
+- downloads the closed-source jars, and makes the Minecraft sources while the repos sync (below)
 - rewrites the files at the root (below)
 
 It asks nothing, so it can run on a schedule. On Windows, once a day at 7:00:

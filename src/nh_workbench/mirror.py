@@ -5,6 +5,7 @@ commits, other branches), so it always matches GitHub. Agents read and search it
 """
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -478,10 +479,26 @@ Step = Callable[[str, int, int], None]  # label, done, total (0: no count)
 
 
 async def run_sync(cfg: Config, root: Path, opts: Options, on_step: Step | None = None) -> Outcome:
-    """Check the folder, load the daily manifest, sync the repos, then the jars and the Minecraft sources, and
-    rewrite the files at the root. Raises MirrorError or pack.PackError before anything changed."""
+    """Check the folder, load the daily manifest, sync the repos, then the jars, and rewrite the files at the root.
+    The Minecraft sources are made meanwhile: they need neither. Raises MirrorError or pack.PackError before
+    anything changed in the repos."""
     step = on_step or (lambda label, done, total: None)
     check_root(root, cfg.root, opts.adopt)
+    minecraft = None
+    if opts.minecraft or opts.refresh_minecraft:
+        minecraft = asyncio.create_task(mirror_extra.minecraft_src(root, config.cache_dir(), opts.refresh_minecraft))
+    try:
+        return await _run_sync(cfg, root, opts, step, minecraft)
+    finally:
+        if minecraft and not minecraft.done():  # failed before waiting for it: stop gradle too
+            minecraft.cancel()
+            with contextlib.suppress(asyncio.CancelledError, mirror_extra.ExtraError):
+                await minecraft
+
+
+async def _run_sync(
+    cfg: Config, root: Path, opts: Options, step: Step, minecraft: "asyncio.Task[str] | None"
+) -> Outcome:
     step("Loading the daily manifest", 0, 0)
     info = await pack.load(cfg, force=True)
     total = len(targets(info.entries))
@@ -514,10 +531,11 @@ async def run_sync(cfg: Config, root: Path, opts: Options, on_step: Step | None 
         lines += [("cyan", f"removed {closed_folder}/{name} (no longer shipped)") for name in jars.removed]
         lines += [("red", f"failed {closed_folder}: {line}") for line in jars.failed]
         lines.append(("dim", f"{closed_folder}: {jars.summary}"))
-    if opts.minecraft or opts.refresh_minecraft:
-        step(f"{mirror_extra.MINECRAFT}: checking the buildscript (a new one takes a few minutes)", 0, 0)
+    if minecraft:
+        if not minecraft.done():
+            step(f"Waiting for {mirror_extra.MINECRAFT} (a new buildscript takes a few minutes)", 0, 0)
         try:
-            text = await mirror_extra.minecraft_src(root, config.cache_dir(), opts.refresh_minecraft)
+            text = await minecraft
             colour = "dim" if not text or text.startswith("kept") else "cyan"
             lines.append((colour, f"{mirror_extra.MINECRAFT}: {text or 'current'}"))
         except mirror_extra.ExtraError as e:
