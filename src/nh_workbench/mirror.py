@@ -138,7 +138,9 @@ async def _guard(path: Path) -> None:
     hooks = path / res.out.strip() if res.ok and res.out.strip() else path / ".git" / "hooks"
     try:
         hooks.mkdir(parents=True, exist_ok=True)
-        (hooks / "pre-commit").write_text(HOOK, encoding="utf-8", newline="\n")
+        hook = hooks / "pre-commit"
+        hook.write_text(HOOK, encoding="utf-8", newline="\n")
+        hook.chmod(0o755)  # git skips hooks without the executable bit outside Windows
     except OSError:
         pass
 
