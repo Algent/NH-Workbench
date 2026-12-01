@@ -664,8 +664,8 @@ dev = [
 requires-dist = [
     { name = "platformdirs", specifier = ">=4.14.5" },
     { name = "pyside6-essentials", marker = "extra == 'desktop'", specifier = ">=6.12.0" },
-    { name = "sparknh-reader", url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre2/sparknh_reader-0.1.0rc2-py3-none-any.whl" },
-    { name = "sparknh-reader", extras = ["desktop"], marker = "extra == 'desktop'", url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre2/sparknh_reader-0.1.0rc2-py3-none-any.whl" },
+    { name = "sparknh-reader", url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" },
+    { name = "sparknh-reader", extras = ["desktop"], marker = "extra == 'desktop'", url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" },
     { name = "textual", specifier = ">=8.2.8" },
     { name = "textual-serve", marker = "extra == 'web'", specifier = ">=1.1.3" },
     { name = "tomlkit", specifier = ">=0.13" },
@@ -1056,14 +1056,14 @@ wheels = [
 
 [[package]]
 name = "sparknh-reader"
-version = "0.1.0rc2"
-source = { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre2/sparknh_reader-0.1.0rc2-py3-none-any.whl" }
+version = "0.1.0rc3"
+source = { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" }
 dependencies = [
     { name = "platformdirs" },
     { name = "typer" },
 ]
 wheels = [
-    { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre2/sparknh_reader-0.1.0rc2-py3-none-any.whl", hash = "sha256:b93e3766931b48c17904981d57c903e548feac8e6f96ce252be1bbb42f2ac66d" },
+    { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl", hash = "sha256:1b57f64c56465681f7bbf48b06fc1a35c5bc8d9303cad68993b094a0161516b9" },
 ]
 
 [package.optional-dependencies]
