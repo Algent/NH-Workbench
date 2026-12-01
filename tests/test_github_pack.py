@@ -44,6 +44,13 @@ def test_pick_prefers_matching_commit_then_open():
     assert github.pick([node(4, owner="someone"), None], lk) is None
 
 
+def test_query_without_lookups_leaves_out_the_fragment():
+    st = repo()
+    st.branches = [Branch("master", "m", upstream="origin/master")]
+    query = github.build_query(github._chunks([st])[0])
+    assert "nameWithOwner" in query and "fragment pr" not in query
+
+
 def test_query_and_response_roundtrip():
     st = repo(origin="https://github.com/GTNewHorizons/Backhand.git", brandyyn="https://github.com/brandyyn/Backhand")
     st.branches = [

@@ -80,7 +80,9 @@ def build_query(repos: list[Target]) -> str:
                 )
         owner, name = json.dumps(base.owner), json.dumps(base.repo)
         parts.append(f"r{i}: repository(owner: {owner}, name: {name}) {{ {' '.join(fields)} }}")
-    return "query { " + " ".join(parts) + " } " + _FRAGMENT
+    query = "query { " + " ".join(parts) + " }"
+    # GraphQL rejects a fragment nobody uses, which happens when no repo in the chunk has a branch to look up.
+    return f"{query} {_FRAGMENT}" if "...pr" in query else query
 
 
 def pick(nodes: list[dict | None], lk: Lookup) -> dict | None:
@@ -164,11 +166,17 @@ async def fetch_prs(states: Iterable[RepoState]) -> PrData:
     result = PrData()
     chunks = _chunks(states)
     answers = await asyncio.gather(*(_graphql(build_query(chunk)) for chunk in chunks))
+    failed: list[str] = []
     for chunk, (data, error) in zip(chunks, answers, strict=True):
         if data is None:
+            failed += [st.name for st, _, _ in chunk]
             result.error = error
         else:
             parse_response(data, chunk, result)
+    if failed:
+        names = sorted(set(failed))
+        shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        result.error = f"GitHub query failed for {shown} ({result.error})"
     return result
 
 
