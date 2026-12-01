@@ -11,9 +11,9 @@ from textual.screen import Screen
 from textual.widgets import Footer, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from . import keys, spark
-from .config import cache_dir
-from .spark import method_on_line, saved_profiles, when_text, window_on_line
+from . import keys
+from .sparkreader import cache_dir, spark
+from .sparkreader.spark import method_on_line, saved_profiles, when_text, window_on_line
 from .tui import MenuScreen, PromptScreen
 
 INSTALL = "install-skill"  # id of the list entry that installs the skill

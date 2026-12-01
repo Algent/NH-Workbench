@@ -32,9 +32,10 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import config, github, keys, mirror, mirror_agents, mirror_extra, ops, proc, render, skill
+from . import config, github, keys, mirror, mirror_agents, mirror_extra, ops, proc, render
 from .config import Config
 from .models import CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
+from .sparkreader import skill_install as skill
 from .views import (
     ADOPT_TEXT,
     CHECKOUT_ACTIONS,

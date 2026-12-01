@@ -12,9 +12,10 @@ from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 
-from . import config, git, github, mirror, ops, pack, render, skill
+from . import config, git, github, mirror, ops, pack, render
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
+from .sparkreader import skill_install as skill
 
 VIEWS: dict[str, tuple[str, Callable[[RepoState], bool] | None]] = {
     "all": ("All", lambda st: True),

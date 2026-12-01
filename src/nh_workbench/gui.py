@@ -5,14 +5,12 @@ background thread; results come back to the Qt thread through a signal. Cells an
 views.py and render.py, turned into HTML, so both UIs show the same thing from one place.
 """
 
-import asyncio
 import concurrent.futures
 import html
 import io
 import logging
 import logging.handlers
 import sys
-import threading
 import time
 import webbrowser
 from collections.abc import Awaitable, Callable, Coroutine
@@ -78,11 +76,14 @@ from rich.segment import Segment
 from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 
-from . import config, github, gui_theme, ops, pack, proc, render, skill, views
+from . import config, github, ops, pack, proc, render, views
 from . import keys as keytable
 from .config import Config
 from .gui_settings import open_folder
 from .models import CloneJob, PackEntry, RepoState, ReviewItem
+from .sparkreader import skill_install as skill
+from .sparkreader.qt import theme as gui_theme
+from .sparkreader.qt.asyncloop import AsyncLoop
 from .views import (
     HEADER_SORT,
     PACK_COLUMNS,
@@ -156,6 +157,23 @@ _LIGHT = (
 _MONO = "Consolas, 'Cascadia Mono', Menlo, 'DejaVu Sans Mono', monospace"
 
 
+def _extra_sheet(name: str, size: int) -> str:
+    """The main window's own widgets: a bigger cog, no arrow on the history button, the history list framed."""
+    points = size or gui_theme.FONT_SIZE
+    sheet = f"""
+QToolButton#cog {{ font-size: {points * 1.6:.1f}pt; }}
+QToolButton#history-button::menu-indicator {{ image: none; width: 0; }}
+"""
+    if c := gui_theme.colors(name):
+        sheet += f"QListWidget#history {{ border: 1px solid {c['primary'].hex6}; padding: 4px; }}\n"
+    return sheet
+
+
+def apply_theme(app: QApplication, name: str, size: int = 0) -> None:
+    """The theme and text size for the whole app, the main window's own style sheet included."""
+    gui_theme.apply(app, name, size, extra_sheet=_extra_sheet(name, size))
+
+
 def theme_for(palette: QPalette, name: str = "") -> TerminalTheme:
     """The colors Rich text is shown in. A Textual theme's own red, green and yellow, as the TUI shows them."""
     bg, fg = palette.color(QPalette.ColorRole.Base), palette.color(QPalette.ColorRole.Text)
@@ -212,49 +230,6 @@ def rich_html(renderable: RenderableType, theme: TerminalTheme, width: int, size
 
 
 # --- the work, without any widget ---------------------------------------------
-
-
-class AsyncLoop:
-    """An asyncio loop in a background thread, so git and gh calls never freeze the window."""
-
-    def __init__(self) -> None:
-        self.loop = asyncio.new_event_loop()  # a proactor loop on Windows: subprocesses work
-        self.thread = threading.Thread(target=self.loop.run_forever, name="nhwb-async", daemon=True)
-        self.thread.start()
-        self.stopping = False
-        self.tasks: set[asyncio.Task] = set()  # what was submitted and still runs: what stop() cancels
-
-    def submit(self, coro: Coroutine) -> concurrent.futures.Future:
-        async def tracked() -> object:
-            task = asyncio.current_task()
-            self.tasks.add(task)
-            try:
-                return await coro
-            finally:
-                self.tasks.discard(task)
-
-        return asyncio.run_coroutine_threadsafe(tracked(), self.loop)
-
-    def stop(self) -> None:
-        """Cancel what is still running (a fetch when the window closes), let it clean up, then stop.
-
-        Only the submitted tasks are cancelled: their own tasks follow. Cancelling every task would also cancel
-        asyncio's own, such as the one that connects a new process's pipes, and a git call starting then would
-        wait for them for ever."""
-        if self.stopping:  # the window was closed before
-            return
-        self.stopping = True
-
-        async def shutdown() -> None:
-            tasks = set(self.tasks)
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.wait(tasks, timeout=2.5)  # the rest is left behind rather than holding the exit
-            self.loop.stop()
-
-        asyncio.run_coroutine_threadsafe(shutdown(), self.loop)
-        self.thread.join(timeout=3)  # git and gh processes killed before the app exits, not left behind
 
 
 class Bridge(QObject):
@@ -799,12 +774,15 @@ class KeepDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
+    title_suffix = " - NH Workbench"  # what the spark window needs of its host (sparkreader.qt.host.Host)
+    owns_updates = False
+
     def __init__(self, cfg: Config, root_override: Path | None = None) -> None:
         super().__init__()
         self.cfg = cfg
         self.root_override = root_override  # --root: wins over the config file until the folder is changed
         self.bridge = Bridge()
-        self.loop = AsyncLoop()
+        self.loop = AsyncLoop("nhwb-async")
         self.theme_name = gui_theme.theme_name(cfg.theme)
         self.theme = theme_for(QApplication.palette(), self.theme_name)
         self.wb = Workbench(
@@ -992,6 +970,15 @@ class MainWindow(QMainWindow):
 
     # --- plumbing between the two threads
 
+    def submit(self, coro: Coroutine) -> concurrent.futures.Future:
+        return self.loop.submit(coro)
+
+    def key_letters(self) -> dict[str, str]:
+        return keytable.letters(self.cfg)
+
+    def icon(self) -> QIcon:
+        return self.windowIcon()
+
     def post(self, fn: Callable[[], None]) -> None:
         """Run fn on the Qt thread, from any thread; dropped once the window is gone."""
         try:
@@ -1074,7 +1061,7 @@ class MainWindow(QMainWindow):
 
     def set_theme(self, name: str) -> None:
         """Switch the colors of the whole app, the Rich text in the tables and the detail pane included."""
-        gui_theme.apply(QApplication.instance(), name, self.cfg.font_size)
+        apply_theme(QApplication.instance(), name, self.cfg.font_size)
         self.theme_name = name
         self.theme = theme_for(QApplication.palette(), name)
         for table in (self.repos, *self.tables.values()):
@@ -1084,7 +1071,7 @@ class MainWindow(QMainWindow):
 
     def set_font_size(self, size: int) -> None:
         """Change the text size everywhere, then size the rows and columns to it."""
-        gui_theme.apply(QApplication.instance(), self.theme_name, size)
+        apply_theme(QApplication.instance(), self.theme_name, size)
         height = gui_theme.row_height(size)
         for table in (self.repos, *self.tables.values()):
             table.verticalHeader().setDefaultSectionSize(height)
@@ -1460,7 +1447,7 @@ class MainWindow(QMainWindow):
 
     def _open_tool(self, key: str | None) -> None:
         if key == "spark":
-            from .gui_spark import SparkWindow
+            from .sparkreader.qt.window import SparkWindow
 
             if self.spark_window is None:
                 self.spark_window = SparkWindow(self)
@@ -1776,7 +1763,7 @@ def run(cfg: Config, root_override: Path | None = None, verbose: bool = False) -
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("NH Workbench")
     app.setStyle("Fusion")  # looks the same on Windows, Linux and macOS
-    gui_theme.apply(app, gui_theme.theme_name(cfg.theme), cfg.font_size)
+    apply_theme(app, gui_theme.theme_name(cfg.theme), cfg.font_size)
     if not cfg.root.is_dir():
         folder = ask_root(cfg.root)
         if not folder:

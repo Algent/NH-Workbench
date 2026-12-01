@@ -24,11 +24,13 @@ Everything is in `src/nh_workbench`. The UIs sit on top of modules that know not
 | `views.py` | What both UIs show: the tabs, columns, sorts, which actions each tab has, the detail pane |
 | `workbench.py` | What both UIs keep: repo states, PR and pack data, and the batches that update them |
 | `keys.py` | The rebindable keys, shared by both UIs |
-| `spark.py` | Reads spark profiles and heap summaries, and writes the text reports |
-| `skill.py`, `agent_skill/` | The spark-profile skill for coding agents, and its launcher |
+| `sparkreader/` | The spark reader, to become its own package: it imports nothing else of `nh_workbench` |
+| `sparkreader/spark.py`, `cli.py` | Reads spark profiles and heap summaries, writes the text reports, and their commands |
+| `sparkreader/skill_install.py`, `skill/` | The spark-profile skill for coding agents, and its launcher |
+| `sparkreader/qt/` | The spark window (Qt), the colours, and the `Host` it needs of the app it runs in |
 | `cli.py` | The command line (Typer) |
 | `tui.py`, `tui_spark.py`, `tui.tcss` | The terminal UI (Textual), also served in a browser by `nh-workbench web` |
-| `gui*.py` | The desktop UI (Qt): main window, Settings, spark window, colours |
+| `gui*.py` | The desktop UI (Qt): main window, Settings |
 
 ## The wiki
 
@@ -47,7 +49,7 @@ uv run python scripts/wiki_screenshots.py desktop     # or only some: desktop, t
 ## The spark mod table
 
 1.7.10 profiles do not say which mod a class comes from, so spark reports look it up in a table of package
-prefixes, `src/nh_workbench/mod_packages.toml`. It is generated from a pack's jars, and classes added by mixins
+prefixes, `src/nh_workbench/sparkreader/mod_packages.toml`. It is generated from a pack's jars, and classes added by mixins
 count for the mod that wrote them.
 
 After mods were added or renamed, regenerate it from the mods folders of recent packs, newest last:

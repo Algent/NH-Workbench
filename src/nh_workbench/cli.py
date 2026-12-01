@@ -11,9 +11,10 @@ from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 from rich.text import Text
 
-from . import config, github, mirror, mirror_extra, ops, pack, render, spark
+from . import config, github, mirror, mirror_extra, ops, pack, render
 from .config import Config
 from .models import PackInfo, RepoState
+from .sparkreader.cli import reports as spark_reports
 
 app = typer.Typer(add_completion=False, help="NH Workbench: keep track of many GTNH mod checkouts.")
 out = Console()
@@ -33,7 +34,7 @@ def main(
     for old, new in moved:
         err.print(f'[dim]Moved "{old}" to "{new}" (gtnh-devenv-tools is now NH Workbench)')
     if moved:
-        from . import skill
+        from .sparkreader import skill_install as skill
 
         skill.refresh_installed()  # an installed skill from before the rename only knows the old name
     try:
@@ -470,99 +471,8 @@ def web(
 
 
 tools_app = typer.Typer(help="Tools that do not need the checkouts.", no_args_is_help=True)
-spark_app = typer.Typer(
-    help="Read spark profiles (spark.lucko.me links) as short text reports, for people and LLMs.",
-    no_args_is_help=True,
-)
 app.add_typer(tools_app, name="tools")
-tools_app.add_typer(spark_app, name="spark")
-
-Source = Annotated[str, typer.Argument(help="spark.lucko.me link, its code, or a .sparkprofile file.")]
-Method = Annotated[str, typer.Argument(help="Part of Class.method, any case, e.g. makeCrater.")]
-ThreadOpt = Annotated[
-    str | None, typer.Option("--thread", help="Thread name (part of it); default: the server thread.")
-]
-WindowOpt = Annotated[
-    list[int] | None, typer.Option("--window", help="Only this minute (id from the summary); repeatable.")
-]
-RefreshOpt = Annotated[bool, typer.Option("--refresh", help="Download again instead of using the saved copy.")]
-
-
-def _profile(source: str, refresh: bool, loader: Callable = spark.load_profile) -> tuple:
-    try:
-        return loader(source, refresh)
-    except spark.ProfileError as e:
-        err.print(f"[bold red]{e}")
-        raise typer.Exit(1) from e
-
-
-def _emit(make: Callable[[], str]) -> None:
-    try:
-        typer.echo(make())
-    except spark.ProfileError as e:
-        err.print(f"[bold red]{e}")
-        raise typer.Exit(1) from e
-
-
-@spark_app.command("summary")
-def spark_summary(
-    source: Source,
-    thread: ThreadOpt = None,
-    window: WindowOpt = None,
-    top: Annotated[int, typer.Option("--top", help="Entries per list.")] = 15,
-    min_pct: Annotated[float, typer.Option("--min", help="Hide call paths under this % of the thread.")] = 1.0,
-    lines: Annotated[int, typer.Option("--lines", help="Most call path lines.")] = 60,
-    refresh: RefreshOpt = False,
-) -> None:
-    """Server stats, the worst minutes, entities, and where the time goes; for a heap summary, what fills memory."""
-    upload, name = _profile(source, refresh, spark.load)
-    if isinstance(upload, spark.Heap):
-        _emit(lambda: spark.heap_report(upload, name, max(top, 25)))
-    else:
-        _emit(lambda: spark.summary(upload, name, thread, window, top, min_pct, lines))
-
-
-@spark_app.command("tree")
-def spark_tree(
-    source: Source,
-    method: Method,
-    thread: ThreadOpt = None,
-    window: WindowOpt = None,
-    min_pct: Annotated[float, typer.Option("--min", help="Hide branches under this % of the thread.")] = 0.5,
-    lines: Annotated[int, typer.Option("--lines", help="Most lines.")] = 80,
-    refresh: RefreshOpt = False,
-) -> None:
-    """What a method calls and where its time goes, all its call sites merged."""
-    profile, name = _profile(source, refresh)
-    _emit(lambda: spark.focus_report(profile, name, method, False, thread, window, min_pct, lines))
-
-
-@spark_app.command("callers")
-def spark_callers(
-    source: Source,
-    method: Method,
-    thread: ThreadOpt = None,
-    window: WindowOpt = None,
-    min_pct: Annotated[float, typer.Option("--min", help="Hide branches under this % of the thread.")] = 0.5,
-    lines: Annotated[int, typer.Option("--lines", help="Most lines.")] = 80,
-    refresh: RefreshOpt = False,
-) -> None:
-    """Who calls a method, weighted by the time spent in it."""
-    profile, name = _profile(source, refresh)
-    _emit(lambda: spark.focus_report(profile, name, method, True, thread, window, min_pct, lines))
-
-
-@spark_app.command("compare")
-def spark_compare(
-    before: Annotated[str, typer.Argument(help="The earlier heap summary: link, code or file.")],
-    after: Annotated[str, typer.Argument(help="The later one.")],
-    top: Annotated[int, typer.Option("--top", help="Classes listed.")] = 25,
-    refresh: RefreshOpt = False,
-) -> None:
-    """What grew in memory between two heap summaries (/spark heapsummary): the leak suspects."""
-    a, a_name = _profile(before, refresh, spark.load_heap)
-    b, b_name = _profile(after, refresh, spark.load_heap)
-    _emit(lambda: spark.heap_compare(a, a_name, b, b_name, top))
+tools_app.add_typer(spark_reports, name="spark")
 
 
 @tools_app.command("install-skill")
@@ -576,7 +486,7 @@ def install_skill(
     ] = None,
 ) -> None:
     """Install the spark-profile skill for Claude Code, Codex and/or OpenCode, to read spark links with this tool."""
-    from . import skill
+    from .sparkreader import skill_install as skill
 
     if agent not in (None, "all", *skill.AGENTS):
         err.print(f"[bold red]--for takes claude, codex, opencode or all, not {agent!r}")
@@ -689,7 +599,8 @@ def mirror_setup_agents(
     ] = True,
 ) -> None:
     """Let Claude Code, Codex and/or OpenCode read the mirror from every project, without asking."""
-    from . import mirror_agents, skill
+    from . import mirror_agents
+    from .sparkreader import skill_install as skill
 
     if agent not in (None, "all", *skill.AGENTS):
         err.print(f"[bold red]--for takes claude, codex, opencode or all, not {agent!r}")

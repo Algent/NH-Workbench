@@ -17,6 +17,7 @@ from rich.text import Text  # noqa: E402
 from nh_workbench import github, gui, pack  # noqa: E402
 from nh_workbench.models import PackEntry, PackInfo, PrHead, PrInfo, ReviewItem  # noqa: E402
 from nh_workbench.proc import Result  # noqa: E402
+from nh_workbench.sparkreader.qt.asyncloop import AsyncLoop  # noqa: E402
 
 MY_PR = "https://example.invalid/pull/7"
 searches: list[str] = []
@@ -289,7 +290,8 @@ def test_all_prs_tab(window, monkeypatch, tmp_path):
 
 
 def test_tools_tab(window, monkeypatch, tmp_path):
-    from nh_workbench import ops, skill
+    from nh_workbench import ops
+    from nh_workbench.sparkreader import skill_install as skill
 
     loaded(window)
     tools = window.tab_index("tools")
@@ -374,7 +376,7 @@ def test_mirror_window_asks_its_folder_then_shows_the_sync(window, monkeypatch, 
 def test_spark_window(window, monkeypatch):
     from test_spark import profile_bytes
 
-    from nh_workbench import spark
+    from nh_workbench.sparkreader import spark
 
     asked = []
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
@@ -412,7 +414,7 @@ def test_spark_window(window, monkeypatch):
 def test_spark_keys_come_from_settings(window, monkeypatch):
     from test_spark import profile_bytes
 
-    from nh_workbench import spark
+    from nh_workbench.sparkreader import spark
 
     asked = []
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
@@ -444,7 +446,7 @@ def test_spark_keys_come_from_settings(window, monkeypatch):
 def test_spark_overview_and_tabs(window, monkeypatch):
     from test_spark import profile_bytes
 
-    from nh_workbench import spark
+    from nh_workbench.sparkreader import spark
 
     monkeypatch.setattr(spark, "mod_packages", lambda: {"a": "Mod A"})
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
@@ -487,8 +489,8 @@ def test_spark_metrics_and_health_report(window, monkeypatch):
     from PySide6.QtGui import QHelpEvent
     from test_spark import START, gtnh_profile, health_bytes, metrics_bytes
 
-    from nh_workbench import spark
-    from nh_workbench.gui_spark_widgets import HEAT_ROLE, MOD_ROLE, MUTED_ROLE
+    from nh_workbench.sparkreader import spark
+    from nh_workbench.sparkreader.qt.widgets import HEAT_ROLE, MOD_ROLE, MUTED_ROLE
 
     profile = spark.parse(gtnh_profile(metrics=metrics_bytes(START - 30 * 60_000, 193, low_tps_at=12)))
     loaded = [(profile, "abc"), (spark.parse_upload(health_bytes()), "hhh")]
@@ -530,7 +532,7 @@ def test_spark_metrics_and_health_report(window, monkeypatch):
 def test_spark_lists_profiles_saved_since_it_was_opened(window, monkeypatch):
     from pathlib import Path
 
-    from nh_workbench import gui_spark
+    from nh_workbench.sparkreader.qt import window as gui_spark
 
     monkeypatch.setattr(gui_spark, "saved_profiles", lambda: [])
     window._open_tool("spark")
@@ -548,7 +550,7 @@ def test_spark_lists_profiles_saved_since_it_was_opened(window, monkeypatch):
 def test_spark_compares_heap_summaries(window, monkeypatch, tmp_path):
     from test_spark import HEAP_A, HEAP_B, START, heap_bytes
 
-    from nh_workbench import spark
+    from nh_workbench.sparkreader import spark
 
     later = tmp_path / "After12345.sparkheap"
     later.write_bytes(heap_bytes(HEAP_B, taken=START + 3_600_000))
@@ -580,7 +582,7 @@ def test_spark_compares_heap_summaries(window, monkeypatch, tmp_path):
 def test_spark_deletes_a_saved_profile(window, monkeypatch, tmp_path):
     from test_spark import profile_bytes
 
-    from nh_workbench import gui_spark
+    from nh_workbench.sparkreader.qt import window as gui_spark
 
     for name in ("aaa", "bbb"):
         (tmp_path / f"{name}.sparkprofile").write_bytes(profile_bytes())
@@ -606,7 +608,7 @@ def test_spark_deletes_a_saved_profile(window, monkeypatch, tmp_path):
 
 
 def test_closing_cancels_what_runs_and_stops_the_loop():
-    loop = gui.AsyncLoop()
+    loop = AsyncLoop()
     started = loop.submit(asyncio.sleep(60))
     time.sleep(0.1)
     begun = time.monotonic()
@@ -862,8 +864,9 @@ def test_terminal_ui_keys_on_every_tab(window, sandbox, monkeypatch):
 def test_themes(window, sandbox, monkeypatch, tmp_path):
     from PySide6.QtGui import QPalette
 
-    from nh_workbench import config, gui_theme
+    from nh_workbench import config
     from nh_workbench.gui_settings import SettingsDialog
+    from nh_workbench.sparkreader.qt import theme as gui_theme
 
     path = tmp_path / "config.toml"
     path.write_text(f"root = '{sandbox.root.as_posix()}'\n")
@@ -874,6 +877,7 @@ def test_themes(window, sandbox, monkeypatch, tmp_path):
         window.cfg.theme = "dracula"  # as the config file says once picked in Settings
         window.set_theme("dracula")
         assert QApplication.palette().color(QPalette.ColorRole.Base).name() == "#2b2e3b"
+        assert "QListWidget#history" in QApplication.instance().styleSheet()  # the main window's own sheet, after
         assert any("#50fa7b" in rich for _, rich in window.model._cells[0])  # Dracula's green in the table
         window._notify("oops", True)
         assert "#fe5555" in window.message.styleSheet().lower()

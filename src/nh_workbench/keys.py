@@ -4,25 +4,10 @@ A letter is a single typed character: the terminal UI's key, and the desktop UI'
 desktop UI's toolbar key, as Qt writes it (Ctrl+Shift+F). Overrides live in the config's [keys] and [shortcuts].
 """
 
-from dataclasses import dataclass
-
 from .config import Config
+from .sparkreader import keys as spark_keys
+from .sparkreader.keys import KeyAction
 from .views import VIEWS, action_shown
-
-
-@dataclass(frozen=True)
-class KeyAction:
-    id: str  # also the terminal UI's binding id and the desktop UI's toolbar action
-    label: str
-    letter: str
-    shortcut: str = ""  # "": none in the desktop UI
-    shown_as: str = ""  # the action action_shown() knows it by, when not its id; "-": shown on every tab
-    screen: str = ""  # "": the main window's tabs; "spark": the spark tool, whose keys clash only among themselves
-
-    @property
-    def shown(self) -> str:
-        return self.shown_as or self.id
-
 
 ACTIONS = [
     KeyAction("fetch", "Fetch all", "f", "Ctrl+Shift+F"),
@@ -49,21 +34,10 @@ ACTIONS = [
     KeyAction("open_config", "Open config folder", "C", shown_as="-"),
     KeyAction("open_logs", "Open logs folder", "L", shown_as="-"),
     KeyAction("quit", "Quit", "q", "Ctrl+Q", shown_as="-"),
-    # The spark tool: the desktop window's text report and call tree use the first four, the terminal UI all.
-    KeyAction("spark_calls", "spark: what the method calls", "t", screen="spark"),
-    KeyAction("spark_callers", "spark: who calls the method", "c", screen="spark"),
-    KeyAction("spark_summary", "spark: back to the summary", "s", screen="spark"),
-    KeyAction("spark_copy", "spark: copy the report for an LLM", "y", screen="spark"),
-    KeyAction("spark_window", "spark: pick a minute (terminal UI)", "w", screen="spark"),
-    KeyAction("spark_thread", "spark: pick a thread (terminal UI)", "h", screen="spark"),
-    KeyAction("spark_save", "spark: save the report (terminal UI)", "e", screen="spark"),
-    KeyAction("spark_open", "spark: open another profile (terminal UI)", "o", screen="spark"),
-    KeyAction("spark_reload", "spark: download again (terminal UI)", "r", screen="spark"),
-    KeyAction("spark_compare", "spark: compare heap summaries (terminal UI)", "m", screen="spark"),
-    KeyAction("spark_leave", "spark: close (terminal UI)", "q", screen="spark"),
+    *spark_keys.ACTIONS,
 ]
 BY_ID = {a.id: a for a in ACTIONS}
-GROUP_TITLES = {"": "Main window", "spark": "spark tool"}  # screen -> the title the Keys lists show it under
+GROUP_TITLES = {"": "Main window", spark_keys.SCREEN: "spark tool"}  # screen -> the title the Keys lists show it under
 
 
 def grouped() -> list[tuple[str, list[KeyAction]]]:
@@ -83,20 +57,17 @@ DEFAULT_LETTERS = {a.id: a.letter for a in ACTIONS}
 FIXED_SHORTCUTS = {"Ctrl+Tab", "Ctrl+Shift+Tab", "Tab", "Shift+Tab", "Esc", "Ctrl+C"}
 
 
+letter_error = spark_keys.letter_error
+
+
 def letters(cfg: Config) -> dict[str, str]:
     """Each action's letter, the config's overrides on top of the defaults."""
-    return {a.id: k if (k := cfg.keys.get(a.id)) and not letter_error(k) else a.letter for a in ACTIONS}
+    return spark_keys.letters(cfg.keys, ACTIONS)
 
 
 def shortcuts(cfg: Config) -> dict[str, str]:
     """Each action's desktop shortcut ("" for none)."""
     return {a.id: cfg.shortcuts.get(a.id, a.shortcut) for a in ACTIONS}
-
-
-def letter_error(letter: str) -> str | None:
-    if len(letter) != 1 or not letter.isprintable() or letter.isspace():
-        return f"Not a single key: {letter!r}"
-    return None
 
 
 def _views_of(action: KeyAction) -> set[str]:

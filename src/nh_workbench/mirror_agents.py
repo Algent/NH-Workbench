@@ -14,8 +14,8 @@ import os
 import re
 from pathlib import Path
 
-from . import skill
 from .proc import run
+from .sparkreader import skill_install as skill
 
 START = "<!-- nh-workbench mirror pointer: start -->"
 END = "<!-- nh-workbench mirror pointer: end -->"

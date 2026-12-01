@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from nh_workbench import mirror_agents, skill
+from nh_workbench import mirror_agents
+from nh_workbench.sparkreader import skill_install as skill
 
 
 @pytest.fixture

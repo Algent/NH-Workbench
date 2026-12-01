@@ -22,10 +22,11 @@ if sys.platform == "win32":
     os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")  # offscreen Qt finds no fonts by itself
 
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QPainter
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
-from nh_workbench import config, gui, gui_theme, spark
+from nh_workbench import config, gui
+from nh_workbench.sparkreader import spark
 
 IMAGES = Path(__file__).resolve().parent.parent / "wiki" / "images"
 THEME = "textual-dark"
@@ -49,7 +50,7 @@ def setup(cfg: config.Config) -> QApplication:
     app.setStyle("Fusion")
     if sys.platform == "win32":
         app.setFont(QFont("Segoe UI"))
-    gui_theme.apply(app, THEME, cfg.font_size)
+    gui.apply_theme(app, THEME, cfg.font_size)
     return app
 
 
@@ -155,23 +156,25 @@ def terminal(cfg: config.Config, repo: str, cols: int = 170, rows: int = 42) -> 
 
 
 def spark_window(cfg: config.Config, code: str) -> None:
-    from nh_workbench.gui_spark import SparkWindow, digest
+    from nh_workbench import keys
+    from nh_workbench.sparkreader.qt.window import SparkWindow, digest
 
     app = setup(cfg)
 
-    class Owner(QWidget):
-        """What the spark window needs of the main window."""
+    class Host:
+        """What the spark window needs of the main window (sparkreader.qt.host.Host)."""
 
         theme_name = THEME
+        title_suffix = " - NH Workbench"
+        owns_updates = False
 
-        def __init__(self) -> None:
-            super().__init__()
-            self.cfg = cfg
+        def key_letters(self) -> dict[str, str]:
+            return keys.letters(cfg)
 
-        def warning_color(self) -> str:
-            return gui_theme.warning_color(THEME)
+        def icon(self) -> QIcon:
+            return QIcon()
 
-    window = SparkWindow(Owner())
+    window = SparkWindow(Host())
     upload, name = spark.load(code)
     if isinstance(upload, spark.Heap):
         raise SystemExit(f"{code} is a heap summary: pick a profile")
