@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "platformdirs>=4.14.5",
-    "sparknh-reader",  # the spark tool: see [tool.uv.sources]
+    "sparknh-reader>=0.1.0rc4",  # the spark tool; uv lock --upgrade-package sparknh-reader for a newer release
     "textual>=8.2.8",
     "tomlkit>=0.13",
     "typer>=0.29.1",
@@ -53,8 +53,3 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.5",
 ]
-
-[tool.uv.sources]
-# A release's wheel until the reader is on PyPI. To work on both at once, layer a checkout over it:
-# uv run --with-editable ../SparkNH-Reader nh-workbench ...
-sparknh-reader = { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" }

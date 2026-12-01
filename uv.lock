@@ -664,8 +664,8 @@ dev = [
 requires-dist = [
     { name = "platformdirs", specifier = ">=4.14.5" },
     { name = "pyside6-essentials", marker = "extra == 'desktop'", specifier = ">=6.12.0" },
-    { name = "sparknh-reader", url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" },
-    { name = "sparknh-reader", extras = ["desktop"], marker = "extra == 'desktop'", url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" },
+    { name = "sparknh-reader", specifier = ">=0.1.0rc4" },
+    { name = "sparknh-reader", extras = ["desktop"], marker = "extra == 'desktop'" },
     { name = "textual", specifier = ">=8.2.8" },
     { name = "textual-serve", marker = "extra == 'web'", specifier = ">=1.1.3" },
     { name = "tomlkit", specifier = ">=0.13" },
@@ -1056,14 +1056,15 @@ wheels = [
 
 [[package]]
 name = "sparknh-reader"
-version = "0.1.0rc3"
-source = { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl" }
+version = "0.1.0rc4"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "platformdirs" },
     { name = "typer" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/38/e0/15aec9c2eb845f73d025be882b4ef0cc92e5a8fc75ef7c38a89e91a3c2ab/sparknh_reader-0.1.0rc4.tar.gz", hash = "sha256:e74ca1845f0109c8699a437fddf7a05dd904f7f012b2665cf12e1ccec4914b21", size = 128750, upload-time = "2026-12-01T22:51:21.315Z" }
 wheels = [
-    { url = "https://github.com/GTNewHorizons/SparkNH-Reader/releases/download/0.1.0-pre3/sparknh_reader-0.1.0rc3-py3-none-any.whl", hash = "sha256:1b57f64c56465681f7bbf48b06fc1a35c5bc8d9303cad68993b094a0161516b9" },
+    { url = "https://files.pythonhosted.org/packages/92/32/63d2e62dae0876018562209f7ec59d4fe6a26182b4d5571b4ad943efd470/sparknh_reader-0.1.0rc4-py3-none-any.whl", hash = "sha256:a7f14e275e85d49061d7fa79110b641da1196a8be92d9b69b32ad6d47d88b37b", size = 134625, upload-time = "2026-12-01T22:51:20.3Z" },
 ]
 
 [package.optional-dependencies]
@@ -1071,15 +1072,6 @@ desktop = [
     { name = "pyside6-essentials" },
     { name = "textual" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "platformdirs", specifier = ">=4.14.5" },
-    { name = "pyside6-essentials", marker = "extra == 'desktop'", specifier = ">=6.12.0" },
-    { name = "textual", marker = "extra == 'desktop'", specifier = ">=8.2.8" },
-    { name = "typer", specifier = ">=0.29.1" },
-]
-provides-extras = ["desktop"]
 
 [[package]]
 name = "textual"

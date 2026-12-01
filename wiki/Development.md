@@ -46,19 +46,19 @@ uv run python scripts/wiki_screenshots.py desktop     # or only some: desktop, t
 ## The spark tool
 
 The spark tool is its own package, [sparknh-reader](https://github.com/GTNewHorizons/SparkNH-Reader): the decoder,
-the reports and their commands, the spark window, the theme colours and the agent skill. This app depends on a
-release of it (`[tool.uv.sources]` in `pyproject.toml`) and adds its own parts:
+the reports and their commands, the spark window, the theme colours and the agent skill. This app depends on it
+from PyPI (`uv.lock` pins the release) and adds its own parts:
 
 - `nh-workbench tools spark` mounts its report commands, and the Tools tab opens its window through `SparkHost`.
 - `tui_spark.py`, the terminal UI's spark screen, is this app's, on top of the reader.
 - Its spark files (saved profiles, MCP names) are in the reader's cache folder, shared with its standalone app.
   Older ones in this app's cache move there once (`config.move_spark_cache`).
 
-To work on both at once, layer a checkout of the reader over the pinned release:
+To work on both at once, layer a checkout of the reader over the locked release:
 
 ```
 uv run --with-editable ../SparkNH-Reader nh-workbench ...
 ```
 
-To move to a newer release, change the wheel URL in `[tool.uv.sources]` and run `uv lock`. The spark mod table, its
+To move to a newer release: `uv lock --upgrade-package sparknh-reader`. The spark mod table, its
 generator and the reader's own tests are in its repo.
