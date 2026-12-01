@@ -24,13 +24,10 @@ Everything is in `src/nh_workbench`. The UIs sit on top of modules that know not
 | `views.py` | What both UIs show: the tabs, columns, sorts, which actions each tab has, the detail pane |
 | `workbench.py` | What both UIs keep: repo states, PR and pack data, and the batches that update them |
 | `keys.py` | The rebindable keys, shared by both UIs |
-| `sparkreader/` | The spark reader, to become its own package: it imports nothing else of `nh_workbench` |
-| `sparkreader/spark.py`, `cli.py` | Reads spark profiles and heap summaries, writes the text reports, and their commands |
-| `sparkreader/skill_install.py`, `skill/` | The spark-profile skill for coding agents, and its launcher |
-| `sparkreader/qt/` | The spark window (Qt), the colours, and the `Host` it needs of the app it runs in |
+| `__init__.py` | Configures the spark tool, the [sparknh-reader](https://github.com/GTNewHorizons/SparkNH-Reader) package: its name and its cache folder |
 | `cli.py` | The command line (Typer) |
 | `tui.py`, `tui_spark.py`, `tui.tcss` | The terminal UI (Textual), also served in a browser by `nh-workbench web` |
-| `gui*.py` | The desktop UI (Qt): main window, Settings |
+| `gui*.py` | The desktop UI (Qt): main window, Settings, and `SparkHost`, what the spark window needs of it |
 
 ## The wiki
 
@@ -46,16 +43,22 @@ uv run python scripts/wiki_screenshots.py             # all of them
 uv run python scripts/wiki_screenshots.py desktop     # or only some: desktop, terminal, spark
 ```
 
-## The spark mod table
+## The spark tool
 
-1.7.10 profiles do not say which mod a class comes from, so spark reports look it up in a table of package
-prefixes, `src/nh_workbench/sparkreader/mod_packages.toml`. It is generated from a pack's jars, and classes added by mixins
-count for the mod that wrote them.
+The spark tool is its own package, [sparknh-reader](https://github.com/GTNewHorizons/SparkNH-Reader): the decoder,
+the reports and their commands, the spark window, the theme colours and the agent skill. This app depends on a
+release of it (`[tool.uv.sources]` in `pyproject.toml`) and adds its own parts:
 
-After mods were added or renamed, regenerate it from the mods folders of recent packs, newest last:
+- `nh-workbench tools spark` mounts its report commands, and the Tools tab opens its window through `SparkHost`.
+- `tui_spark.py`, the terminal UI's spark screen, is this app's, on top of the reader.
+- Its spark files (saved profiles, MCP names) are in the reader's cache folder, shared with its standalone app.
+  Older ones in this app's cache move there once (`config.move_spark_cache`).
+
+To work on both at once, layer a checkout of the reader over the pinned release:
 
 ```
-uv run python scripts/gen_mod_packages.py "<2.9.0 client>/.minecraft/mods" "<2.9.0 server>/mods" "<daily>/.minecraft/mods"
+uv run --with-editable ../SparkNH-Reader nh-workbench ...
 ```
 
-It prints the packages that several mods share without a clear owner. Decide those in its `OVERRIDES`.
+To move to a newer release, change the wheel URL in `[tool.uv.sources]` and run `uv lock`. The spark mod table, its
+generator and the reader's own tests are in its repo.

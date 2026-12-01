@@ -67,7 +67,7 @@ to the new ones (unless those already exist) and updates the installed skill. Th
 - [Configuration](https://github.com/Algent/NH-Workbench/wiki/Configuration): config file, settings, groups,
   IntelliJ
 - [Development](https://github.com/Algent/NH-Workbench/wiki/Development): tests, how the code is laid out, the
-  wiki and its screenshots, the spark mod table
+  wiki and its screenshots, the spark tool
 
 ## Development
 
@@ -78,7 +78,7 @@ uv run ruff format --check
 ```
 
 GitHub Actions runs all three on Linux, Windows and macOS for every push and pull request. The rest (code layout,
-editing the wiki, retaking screenshots, regenerating the spark mod table) is on the
+editing the wiki, retaking screenshots, working on the spark tool) is on the
 [Development](https://github.com/Algent/NH-Workbench/wiki/Development) page.
 
 ## License

@@ -17,7 +17,6 @@ from rich.text import Text  # noqa: E402
 from nh_workbench import github, gui, pack  # noqa: E402
 from nh_workbench.models import PackEntry, PackInfo, PrHead, PrInfo, ReviewItem  # noqa: E402
 from nh_workbench.proc import Result  # noqa: E402
-from nh_workbench.sparkreader.qt.asyncloop import AsyncLoop  # noqa: E402
 
 MY_PR = "https://example.invalid/pull/7"
 searches: list[str] = []
@@ -290,8 +289,9 @@ def test_all_prs_tab(window, monkeypatch, tmp_path):
 
 
 def test_tools_tab(window, monkeypatch, tmp_path):
+    from sparknh_reader import skill_install as skill
+
     from nh_workbench import ops
-    from nh_workbench.sparkreader import skill_install as skill
 
     loaded(window)
     tools = window.tab_index("tools")
@@ -374,9 +374,8 @@ def test_mirror_window_asks_its_folder_then_shows_the_sync(window, monkeypatch, 
 
 
 def test_spark_window(window, monkeypatch):
-    from test_spark import profile_bytes
-
-    from nh_workbench.sparkreader import spark
+    from spark_samples import profile_bytes
+    from sparknh_reader import spark
 
     asked = []
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
@@ -412,9 +411,8 @@ def test_spark_window(window, monkeypatch):
 
 
 def test_spark_keys_come_from_settings(window, monkeypatch):
-    from test_spark import profile_bytes
-
-    from nh_workbench.sparkreader import spark
+    from spark_samples import profile_bytes
+    from sparknh_reader import spark
 
     asked = []
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
@@ -441,180 +439,6 @@ def test_spark_keys_come_from_settings(window, monkeypatch):
         assert "Y: copy for an LLM" in sw.hint.text() and sw.copy_button.text().endswith("(Y)")
     finally:
         sw.close()
-
-
-def test_spark_overview_and_tabs(window, monkeypatch):
-    from test_spark import profile_bytes
-
-    from nh_workbench.sparkreader import spark
-
-    monkeypatch.setattr(spark, "mod_packages", lambda: {"a": "Mod A"})
-    monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
-    window._open_tool("spark")
-    sw = window.spark_window
-    try:
-        sw.source.setEditText("abc")
-        sw.load()
-        wait_for(lambda: sw.digest is not None)
-        assert sw.tabs.currentIndex() == sw.tab_keys.index("overview")
-        assert sw.cards["tps"].value.text() == "14.7" and "far behind" in sw.cards["tps"].title.text()
-        assert sw.cards["gc"].value.text() == "2.9 s" and "MarkSweepCompact" in sw.cards["gc"].detail.text()
-        assert "32-bit Java" in sw.findings.text()
-        heap_tab = sw.tab_keys.index("heap")
-        assert not sw.tabs.isTabVisible(heap_tab) and sw.tabs.isTabVisible(sw.tab_keys.index("entities"))
-        rows = range(sw.methods.proxy.rowCount())
-        methods = {sw.methods.proxy.index(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows}
-        assert {"a.Mod.tick", "a.Mod.helper", "x.Main.run"} <= methods
-        assert sw.mods.proxy.index(0, 0).data() == "Mod A"
-        tree = sw.tree.model()
-        assert tree.data(tree.index(0, 0)).startswith("[x?] Main.run") and tree.data(tree.index(0, 1)) == "100.0%"
-        sw._method_action("helper", True)  # who calls it, in the call tree tab
-        assert sw.tabs.currentIndex() == sw.tab_keys.index("calls") and sw.focus == ("helper", True)
-        assert sw.tree_title.text().startswith("Who calls Mod.helper")
-        sw.timeline.picked.emit(2)  # a click on the second minute: every tab shows only it
-        wait_for(lambda: sw.digest.view.whole == 10)
-        assert sw.windows == [2] and sw.all_minutes.isVisible() and "minute 2" in sw.minute.text()
-        sw.all_minutes.click()
-        wait_for(lambda: sw.digest.view.whole == 20)
-        assert sw.windows is None
-        chunk = sw.chunks.proxy.index(0, 0).data(Qt.ItemDataRole.UserRole)
-        sw._copy_tp(chunk)
-        assert QApplication.clipboard().text() == "/tp -120 ~ 104"
-    finally:
-        sw.close()
-
-
-def test_spark_metrics_and_health_report(window, monkeypatch):
-    from PySide6.QtCore import QEvent, QPoint
-    from PySide6.QtGui import QHelpEvent
-    from test_spark import START, gtnh_profile, health_bytes, metrics_bytes
-
-    from nh_workbench.sparkreader import spark
-    from nh_workbench.sparkreader.qt.widgets import HEAT_ROLE, MOD_ROLE, MUTED_ROLE
-
-    profile = spark.parse(gtnh_profile(metrics=metrics_bytes(START - 30 * 60_000, 193, low_tps_at=12)))
-    loaded = [(profile, "abc"), (spark.parse_upload(health_bytes()), "hhh")]
-    monkeypatch.setattr(spark, "load", lambda source, refresh=False: loaded.pop(0))
-    window._open_tool("spark")
-    sw = window.spark_window
-    try:
-        sw.source.setEditText("abc")
-        sw.load()
-        wait_for(lambda: sw.digest is not None)
-        tps = sw.cards["tps"]
-        assert tps.spark.isVisibleTo(sw) and tps.spark.shaded == (START, START + 120_000) and tps.spark.guide == 20
-        assert "lowest 12.0 28m00s before the profile" in tps.detail.text()
-        assert sw.cards["tick"].spark.log and sw.cards["tick"].spark.second is not None
-        assert "players 2" in sw.cards["world"].spark.tip(START)
-        assert sw.ink() is sw.ink()  # made once: tables ask for it for every cell
-        line = sw.cards["cpu"].spark  # its own tooltip, not the card's (the CPU model)
-        assert line.event(QHelpEvent(QEvent.Type.ToolTip, QPoint(60, 10), QPoint(60, 10)))
-        assert sw.tabs.isTabVisible(sw.tab_keys.index("calls")) and sw.timeline.isVisibleTo(sw)
-        sw.grab()  # paints without errors
-        model = sw.tree.model()
-        hot = model.index(0, 1)  # the whole thread: 100%, past every threshold
-        assert model.data(hot, HEAT_ROLE) == 1.0
-        assert not model.data(model.index(0, 0), MUTED_ROLE)  # x.Main: a mod (a guess), so not greyed
-        rows = range(sw.mods.proxy.rowCount())
-        slots = {sw.mods.proxy.index(r, 0).data(): sw.mods.proxy.index(r, 0).data(MOD_ROLE) for r in rows}
-        assert slots.get("a?") == 0
-        sw.digest = None
-        sw.load()
-        wait_for(lambda: sw.digest is not None)
-        assert sw.digest.view is None and "TPS fell to 12.0" in sw.findings.text()
-        assert not sw.tabs.isTabVisible(sw.tab_keys.index("calls")) and not sw.threads.isVisibleTo(sw)
-        assert sw.cards["tps"].spark.shaded is None and not sw.parts.isVisibleTo(sw)
-        assert sw.text.startswith("# spark health report hhh")
-    finally:
-        sw.close()
-
-
-def test_spark_lists_profiles_saved_since_it_was_opened(window, monkeypatch):
-    from pathlib import Path
-
-    from nh_workbench.sparkreader.qt import window as gui_spark
-
-    monkeypatch.setattr(gui_spark, "saved_profiles", lambda: [])
-    window._open_tool("spark")
-    sw = window.spark_window
-    try:
-        assert sw.source.count() == 0
-        monkeypatch.setattr(gui_spark, "saved_profiles", lambda: [Path("cache/spark/new.sparkprofile")])
-        sw.hide()
-        window._open_tool("spark")
-        assert sw.source.findText("new") == 0
-    finally:
-        sw.close()
-
-
-def test_spark_compares_heap_summaries(window, monkeypatch, tmp_path):
-    from test_spark import HEAP_A, HEAP_B, START, heap_bytes
-
-    from nh_workbench.sparkreader import spark
-
-    later = tmp_path / "After12345.sparkheap"
-    later.write_bytes(heap_bytes(HEAP_B, taken=START + 3_600_000))
-    earlier = spark.parse_heap(heap_bytes(HEAP_A, taken=START))
-    monkeypatch.setattr(spark, "load", lambda source, refresh=False: (earlier, "Before1234"))
-    window._open_tool("spark")
-    sw = window.spark_window
-    try:
-        sw.source.setEditText("Before1234")
-        sw.load()
-        wait_for(lambda: sw.heap is not None)
-        assert not sw.threads.isVisible() and not sw.stop_compare.isVisible()
-        after = spark.parse_heap(later.read_bytes())
-        monkeypatch.setattr(spark, "load", lambda source, refresh=False: (after, "After12345"))
-        sw.compare_source.setEditText(str(later))
-        sw.compare()
-        wait_for(lambda: sw.text.startswith("# spark heap growth Before1234 -> After12345"))
-        headers = [sw.heap_classes.model_.headerData(c, Qt.Orientation.Horizontal) for c in range(6)]
-        assert headers == ["Class", "Mod", "Objects", "Objects +", "Size", "Size +"]
-        assert sw.heap_classes.proxy.index(0, 0).data() == "byte[]"  # grew the most
-        assert "over 1h00m" in sw.heap_summary.text() and sw.stop_compare.isVisible()
-        sw.stop_compare.click()
-        wait_for(lambda: sw.text.startswith("# spark heap summary"))
-        assert sw.heap_classes.model_.columnCount() == 4
-    finally:
-        sw.close()
-
-
-def test_spark_deletes_a_saved_profile(window, monkeypatch, tmp_path):
-    from test_spark import profile_bytes
-
-    from nh_workbench.sparkreader.qt import window as gui_spark
-
-    for name in ("aaa", "bbb"):
-        (tmp_path / f"{name}.sparkprofile").write_bytes(profile_bytes())
-    monkeypatch.setattr(gui_spark, "saved_profiles", lambda: sorted(tmp_path.glob("*.sparkprofile")))
-    asked = []
-    window._open_tool("spark")
-    sw = window.spark_window
-    monkeypatch.setattr(sw, "_confirm_delete", lambda name, kind: asked.append((name, kind)) or len(asked) > 1)
-    try:
-        assert [sw.saved.item(r, 0).text() for r in range(sw.saved.rowCount())] == ["aaa", "bbb"]
-        for times in (1, 2):  # declined, then confirmed
-            sw.source.showPopup()
-            popup = sw.source.view()
-            cross = popup.visualRect(sw.saved.index(0, gui_spark.DELETE_COLUMN)).center()
-            QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=cross)
-            wait_for(lambda n=times: len(asked) == n)
-        assert asked == [("aaa", "profile"), ("aaa", "profile")]
-        wait_for(lambda: sw.saved.rowCount() == 1)
-        assert not (tmp_path / "aaa.sparkprofile").exists() and sw.saved.item(0, 0).text() == "bbb"
-        assert sw.source.currentText() == ""  # the click on the cross did not pick the row
-    finally:
-        sw.close()
-
-
-def test_closing_cancels_what_runs_and_stops_the_loop():
-    loop = AsyncLoop()
-    started = loop.submit(asyncio.sleep(60))
-    time.sleep(0.1)
-    begun = time.monotonic()
-    loop.stop()
-    assert not loop.thread.is_alive() and time.monotonic() - begun < 2.5
-    assert started.cancelled() and not loop.tasks
 
 
 def test_updates_keep_the_selected_line(window):
@@ -863,10 +687,10 @@ def test_terminal_ui_keys_on_every_tab(window, sandbox, monkeypatch):
 
 def test_themes(window, sandbox, monkeypatch, tmp_path):
     from PySide6.QtGui import QPalette
+    from sparknh_reader.qt import theme as gui_theme
 
     from nh_workbench import config
     from nh_workbench.gui_settings import SettingsDialog
-    from nh_workbench.sparkreader.qt import theme as gui_theme
 
     path = tmp_path / "config.toml"
     path.write_text(f"root = '{sandbox.root.as_posix()}'\n")
@@ -1040,3 +864,20 @@ def test_keys_dialog_saves_letters_and_shortcuts(window, monkeypatch, tmp_path):
     dialog.accept()
     assert config.load().keys == {} and config.load().shortcuts == {}
     assert window.tab_actions["fetch"].shortcut() == QKeySequence("Ctrl+Shift+F")
+
+
+def test_the_spark_window_gets_its_own_host(window):
+    from nh_workbench.gui import SparkHost
+
+    window._open_tool("spark")
+    sw = window.spark_window
+    try:
+        assert isinstance(sw.host, SparkHost) and sw.host.main is window
+        assert sw.settings_button is None  # this app's Settings, not a ⚙ in the spark window
+        assert sw.windowTitle() == "spark profiles - NH Workbench" and not sw.host.owns_updates
+        window.cfg.keys["spark_copy"] = "Y"
+        assert sw.host.key_letters()["spark_copy"] == "Y"
+        window.set_theme("nord")
+        assert sw.host.theme_name == "nord"  # followed, and the window painted again (restyle)
+    finally:
+        sw.close()

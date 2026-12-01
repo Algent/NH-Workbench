@@ -89,6 +89,38 @@ def cache_dir() -> Path:
     return _cache_dir(APP_NAME)
 
 
+SPARK = "sparknh-reader"  # the spark tool's own name: its cache folder is shared with its standalone app
+
+
+def spark_cache_dir() -> Path:
+    """Saved spark profiles and the MCP name files, in the spark reader's folder (the standalone app sees them)."""
+    return _cache_dir(SPARK)
+
+
+def move_spark_cache() -> int:
+    """Move the spark files of this tool's cache (spark/, mcp/) to the reader's, once: before the reader was its own
+    package they lived here. A file already there is left alone. Returns how many files moved."""
+    moved = 0
+    for name in ("spark", "mcp"):
+        old, new = cache_dir() / name, spark_cache_dir() / name
+        if not old.is_dir():
+            continue
+        for path in old.iterdir():
+            target = new / path.name
+            if path.is_file() and not target.exists():
+                try:
+                    new.mkdir(parents=True, exist_ok=True)
+                    shutil.move(path, target)
+                    moved += 1
+                except OSError:
+                    pass
+        try:
+            old.rmdir()  # only when nothing is left behind
+        except OSError:
+            pass
+    return moved
+
+
 def move_old_dirs() -> list[tuple[Path, Path]]:
     """Move the config and cache folders of the tool's old name to the new one, once: a folder is left alone when
     the new one exists already. Returns (from, to) for what moved."""

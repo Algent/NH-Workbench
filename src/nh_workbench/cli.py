@@ -10,11 +10,11 @@ import typer
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 from rich.text import Text
+from sparknh_reader.cli import reports as spark_reports
 
 from . import config, github, mirror, mirror_extra, ops, pack, render
 from .config import Config
 from .models import PackInfo, RepoState
-from .sparkreader.cli import reports as spark_reports
 
 app = typer.Typer(add_completion=False, help="NH Workbench: keep track of many GTNH mod checkouts.")
 out = Console()
@@ -34,9 +34,10 @@ def main(
     for old, new in moved:
         err.print(f'[dim]Moved "{old}" to "{new}" (gtnh-devenv-tools is now NH Workbench)')
     if moved:
-        from .sparkreader import skill_install as skill
+        from sparknh_reader import skill_install as skill
 
         skill.refresh_installed()  # an installed skill from before the rename only knows the old name
+    config.move_spark_cache()  # the spark files are the spark reader's now
     try:
         cfg = config.load(root)
     except config.ConfigError as e:
@@ -486,7 +487,7 @@ def install_skill(
     ] = None,
 ) -> None:
     """Install the spark-profile skill for Claude Code, Codex and/or OpenCode, to read spark links with this tool."""
-    from .sparkreader import skill_install as skill
+    from sparknh_reader import skill_install as skill
 
     if agent not in (None, "all", *skill.AGENTS):
         err.print(f"[bold red]--for takes claude, codex, opencode or all, not {agent!r}")
@@ -599,8 +600,9 @@ def mirror_setup_agents(
     ] = True,
 ) -> None:
     """Let Claude Code, Codex and/or OpenCode read the mirror from every project, without asking."""
+    from sparknh_reader import skill_install as skill
+
     from . import mirror_agents
-    from .sparkreader import skill_install as skill
 
     if agent not in (None, "all", *skill.AGENTS):
         err.print(f"[bold red]--for takes claude, codex, opencode or all, not {agent!r}")

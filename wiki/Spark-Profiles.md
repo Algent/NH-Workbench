@@ -1,40 +1,28 @@
 # spark profiles
 
-Turns a [spark](https://spark.lucko.me) link, the one players paste when reporting lag, into a short report that
-people and LLMs can both read: a few thousand tokens of text, no screenshots. It needs no checkouts.
+Turns a [spark](https://spark.lucko.me) link, the one players paste when reporting lag, into an overview, browsable
+call trees and tables, and a short report that people and LLMs can both read. It needs no checkouts.
 
-In either UI: **Tools** tab, Enter on **spark**, then paste a link or a code, or pick a saved profile. From the
-command line:
+The spark tool is its own package, [SparkNH Reader](https://github.com/GTNewHorizons/SparkNH-Reader), which also
+runs on its own. Its [guide](https://github.com/GTNewHorizons/SparkNH-Reader/blob/master/docs/Spark-Profiles.md)
+explains the window's tabs, how to read a report and its findings, heap summaries and health reports. This page
+covers how NH Workbench offers it.
 
-```
-nh-workbench tools spark summary https://spark.lucko.me/XXXXXXXXXX
-nh-workbench tools spark tree XXXXXXXXXX makeCrater                 # what a method calls, all call sites merged
-nh-workbench tools spark callers XXXXXXXXXX ASMEventHandler.invoke  # who calls it
-nh-workbench tools spark compare EARLIER LATER                      # two heap summaries: what grew
-```
+## In the apps
 
-## Desktop UI
+**Tools** tab, Enter on **spark**, then paste a link or a code, or pick a saved profile.
+
+- **Desktop UI:** the spark window opens on its own. It follows this app's theme, text size and keys.
+- **Terminal UI:** the report, with the keys below.
 
 ![The spark window's overview of a profile whose slow ticks are mostly world generation](images/spark-overview.png)
 
-| Tab | What it shows |
-|---|---|
-| Overview | Cards for TPS, tick time, CPU, memory, GC pauses and the world, each with its main numbers, a coloured stripe when one looks wrong, and a sparkline of the last hour when spark sends its metrics (the profile's span shaded; hover for the values then). TPS over 20 shows as catching up: the server making up for ticks it lost. The findings, a bar of where the main thread's time goes (hover a part for its mods), a chart of each minute (when the profile has more than one), the machine and Java. Click a minute in the chart to show only that minute in every tab. |
-| Call tree | What the thread does, as a tree with a share bar per row. Bold and `[Mod]` mark where a mod's code starts; shares of 5% and more are orange, 10% and more red; the busiest mods have a colour each (the same in every tab); Minecraft, Forge and Java frames are greyed. Type a method and press Enter, or right click a row, for what it calls or who calls it. |
-| Methods, Mods | Sortable, filterable tables of own and total time. Double click a mod to list its methods. |
-| Entities | By type, by world, and every chunk with entities. Double click a chunk to copy a `/tp` to it. |
-| Memory by class | For a heap summary: every class and the total per mod. **Compare with** another summary to add how much each grew. |
-| Text report | The report itself, with the same keys as the terminal UI. |
+Saved profiles are kept in the spark tool's own cache folder, so the standalone app lists them too. Those saved
+before the tool was its own package are moved there at the first start.
 
-- **Copy report for an LLM** (`y`) is always at the top. It copies what the Text report tab shows.
-- The thread picker switches every tab to another thread.
-- The saved profiles list shows when each was recorded and downloaded. The cross deletes one (it asks first).
+## Terminal UI keys
 
-![The call tree of the same profile: chunk generation set off by a Galacticraft packet](images/spark-call-tree.png)
-
-## Terminal UI
-
-The report and these keys (the defaults: change them in Settings > Keys, in either UI):
+The defaults: change them in Settings > Keys, in either UI.
 
 | Key | Action |
 |---|---|
@@ -50,109 +38,24 @@ The report and these keys (the defaults: change them in Settings > Keys, in eith
 
 ## Command line
 
-| Option | Effect |
-|---|---|
-| `--thread NAME` | Another thread than the server (or client) thread |
-| `--window ID` | Only that minute, as listed under "Worst minutes". Repeatable |
-| `--min`, `--lines` | How much of the call tree to show |
-| `--refresh` | Download again instead of using the saved copy |
+```
+nh-workbench tools spark summary https://spark.lucko.me/XXXXXXXXXX
+nh-workbench tools spark tree XXXXXXXXXX makeCrater                 # what a method calls, all call sites merged
+nh-workbench tools spark callers XXXXXXXXXX ASMEventHandler.invoke  # who calls it
+nh-workbench tools spark compare EARLIER LATER                      # two heap summaries: what grew
+```
 
-A link, a code, or a downloaded `.sparkprofile` / `.sparkheap` / `.sparkhealth` file all work. Downloads are kept in the cache
-folder under `spark`. The name and UUID of whoever recorded the profile are left out of every report.
-
-## Reading a report
-
-In order, a summary has:
-
-1. **The setup:** platform and pack versions, how it was recorded (every tick, or only ticks over N ms, which
-   changes what the percentages mean), TPS and tick times, memory and GC, the machine, Java and JVM arguments.
-2. **Findings:** what stands out (below).
-3. **Worst minutes**, numbered from 1, with the number that works with `--window`.
-4. **The last hour**, when spark sends its metrics (GTNH's spark build does): TPS, tick time, CPU, heap,
-   allocation, players, entities, tile entities, chunks and ping, every 10 s for up to an hour, also from before
-   the profile started.
-5. **Entities** by type, by world, and the busiest chunks with their block coordinates.
-6. **The main thread:** methods with the most own and total time, own time per mod, and the hot call paths.
-
-A lock profile (`/spark profiler start --lock`) says so in its Mode line: its times are how long threads waited
-to get a lock, not CPU time.
-
-### Findings
-
-Rules of thumb for GTNH: `[warn]` for problems, `[info]` for notes.
-
-- **Startup:** a profile recorded in the first 5 minutes after the server finished starting, when loading and
-  catching up can fill it. TPS over 20: the server making up for ticks it lost, which hides that it fell behind.
-- **Ticks:** frozen ticks; when they recur, the command that records only those. Low TPS, also worked out from
-  the ticks the profile counted. Autosaves long enough to stutter. Low TPS or a frozen tick in the hour before
-  the profile that the profile itself did not catch (the first 5 minutes after the start are left out).
-- **Locks:** in a lock profile, how long the main thread waited for locks, and in which mods.
-- **Where the time goes:** entities, tile entities, world generation, chunk loading, lighting, saving, backups and
-  network, with the mods behind each. On a client also rendering, client ticks and waiting for the GPU. Work set
-  off inside other work counts for the inner kind: world generation set off by a packet is world generation.
-- **Headroom:** how long the main thread waits, between ticks on a server, for the next frame on a client.
-- **Memory:** long GC pauses (a single one at world load is only a note), a small heap, a nearly full one, a
-  heap whose low point after GCs keeps rising over the last hour.
-- **Machine:** 32-bit Java, few CPU threads, swap in use while RAM is full, little disk space left.
-- **Mods and setup:** a mod taking a large share by itself, an entity pile-up in one chunk, Thermos (or another
-  Bukkit on Forge server) and its share, and an Opis profiling run going on while spark recorded.
-
-### Health reports
-
-`/spark health upload` gives a health report: the same statistics, the last hour's metrics and, when a profiler
-ran, its minutes, but no threads. `summary` reads it; the call tree commands and tabs don't apply.
-
-### Heap summaries
-
-`/spark heapsummary` reads the same way: the biggest classes in memory and the total per mod. Comparing two shows
-what grew, which is how a leak shows.
-
-- The earlier of the two is always the start, whichever you load first.
-- If the game restarted between the two, the comparison says so: the differences are then two separate starts,
-  not growth.
-- Lambdas (`Foo$$Lambda/0x...`) get a new address every run. They are counted under one name, so the same lambda
-  matches across runs.
-
-### How names and mods are worked out
-
-- **Method names:** Minecraft's `func_` names become their MCP names (stable 12, what 1.7.10 development uses),
-  from mappings downloaded once from Forge's Maven. Offline, they stay as they are.
-  - A method stable 12 left unnamed takes the name from the nearest later version (1.8.9, 1.10.2, then 1.12),
-    with its id kept: `updateBlocks/func_147456_g`. The 1.7.10 code still calls it `func_147456_g`.
-  - A mixin's suffix stays: `renderWorld$surround`.
-- **Mods:** profiles from the GTNH spark build say which mod a class comes from, and which mod's mixin merged a
-  method into another class: its `handler$...` frames in Minecraft's classes count for that mod. Older profiles
-  don't, so the tool ships a table of package prefixes per mod. A package it doesn't know shows as
-  `<package> (package)`.
-- **Own time per mod:** time in libraries (Java, netty, fastutil, guava, LWJGL…) and native code counts for the
-  nearest mod up the call stack, else Minecraft or Forge. A backup's disk writes count for the backup mod.
-- **Waiting:** the main thread's sleep until the next tick (or, on a client, the next frame) is listed as
-  "waiting between ticks (headroom)", not as work: with async-profiler that time otherwise lands on a native frame
-  like `libc.so.6`. Blocking on another thread (a lock, `FutureTask.get`…) or sleeping inside work is a real
-  stall: it shows as "waiting for another thread in …" / "sleeping in …" with the method that waits, and counts
-  for that method's mod. Other native frames are named after the Java method they serve:
-  `libc.so.6.fsync in FileDescriptor.sync`.
-- **Pack versions:** recent spark versions list the mods, so the header names GregTech, the NH Coremod, GTNH Lib,
-  Hodgepodge, Angelica and lwjgl3ify with their versions.
-- **Units:** binary, and written so: `-Xmx20G` reads 20 GiB.
+These are the spark tool's own commands (`sparknh-reader summary ...` when installed on its own), with the same
+options: `--help` after any of them lists them.
 
 ## Skill for Claude Code, Codex and OpenCode
 
-A `spark-profile` skill lets coding agents read a spark link pasted in any project with these commands, instead
-of opening the web viewer. Install it from the command line, or with F2 where the spark screen asks for a link:
+A `spark-profile` skill lets coding agents read a spark link pasted in any project with these commands, instead of
+opening the web viewer. Install it from the command line, or with F2 where the spark screen asks for a link:
 
 ```
 nh-workbench tools install-skill    # for the agents found in your home folder; --for claude|codex|opencode|all
 ```
 
-It goes in `~/.claude/skills` (Claude Code), `~/.agents/skills` (Codex) or `~/.config/opencode/skills`
-(OpenCode). An agent does not always pick a skill up by itself, so Claude Code and OpenCode also get a `/spark`
-command (`commands/spark.md` next to the skills folder) that loads it: `/spark https://spark.lucko.me/...`. A
-`spark.md` of your own, about something else, is left alone. In Codex, which has no such commands, ask for the
-`spark-profile` skill by name.
-
-The skill runs through a small launcher that needs only uv, and uses, in this order:
-
-1. the checkout it was installed from
-2. `nh-workbench` (or the old `gtnh-dev`) on PATH
-3. the published version from GitHub, through `uvx`. The agent then offers once to point it at a checkout.
+Installed from a checkout of this app, it runs that checkout. The details (where it goes, the `/spark` command)
+are in the spark tool's guide.

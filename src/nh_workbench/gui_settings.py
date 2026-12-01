@@ -33,10 +33,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from sparknh_reader.qt import theme as gui_theme
 
 from . import config, proc, render, views
 from . import keys as keytable
-from .sparkreader.qt import theme as gui_theme
 
 if TYPE_CHECKING:
     from .gui import MainWindow

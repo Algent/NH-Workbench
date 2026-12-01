@@ -64,7 +64,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
 @pytest.fixture(autouse=True)
 def no_mcp_download(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never fetch the MCP mappings in tests: spark profiles keep their func_ names."""
-    from nh_workbench.sparkreader import spark
+    from sparknh_reader import spark
 
     monkeypatch.setattr(spark, "mcp_names", lambda minecraft: {})
 

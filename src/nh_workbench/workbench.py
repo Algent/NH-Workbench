@@ -10,10 +10,11 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from sparknh_reader import skill_install as skill
+
 from . import github, mirror, ops, pack, render, views
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
-from .sparkreader import skill_install as skill
 
 FAILURES_SHOWN = 5  # failures told one by one before the summary
 # notify's severity, as Textual names it: "information", "warning" or "error".

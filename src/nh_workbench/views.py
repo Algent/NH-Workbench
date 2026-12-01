@@ -11,11 +11,11 @@ from pathlib import Path
 from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
+from sparknh_reader import skill_install as skill
 
-from . import config, git, github, mirror, ops, pack, render
+from . import APP_NAME, config, git, github, mirror, ops, pack, render
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
-from .sparkreader import skill_install as skill
 
 VIEWS: dict[str, tuple[str, Callable[[RepoState], bool] | None]] = {
     "all": ("All", lambda st: True),
@@ -426,7 +426,12 @@ def repo_actions(st: RepoState, ide_off: bool = False) -> list[tuple[str, str, s
 
 def tool_checkout() -> Path | None:
     """The checkout this tool runs from, which can update itself; None when installed as a package."""
-    return skill.own_checkout()
+    root = Path(__file__).resolve().parents[2]
+    try:
+        text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return root if f'name = "{APP_NAME}"' in text else None
 
 
 def tool_behind(st: RepoState | None) -> int:

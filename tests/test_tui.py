@@ -927,11 +927,11 @@ async def test_tools_deletes_built_jars(sandbox, offline):
 
 
 async def test_tools_tab_spark(sandbox, offline, monkeypatch, tmp_path):
-    from test_spark import profile_bytes
+    from spark_samples import profile_bytes
+    from sparknh_reader import spark
     from textual.widgets import Input, TextArea
 
     from nh_workbench import tui_spark
-    from nh_workbench.sparkreader import spark
     from nh_workbench.tui import MenuScreen
     from nh_workbench.tui_spark import SparkScreen
 
@@ -1022,7 +1022,7 @@ async def test_tools_tab_spark(sandbox, offline, monkeypatch, tmp_path):
         await pilot.press("y", "e")
         await pilot.pause()
         assert copied == [screen.text] and (cache / "spark" / "Saved12345-summary.md").is_file()
-        from nh_workbench.sparkreader import skill_install as skill
+        from sparknh_reader import skill_install as skill
 
         monkeypatch.setattr(skill, "_home", lambda: tmp_path)
         assert not enabled("f2") and enabled("t")  # F2 only where profiles are picked
@@ -1042,7 +1042,7 @@ async def test_tools_tab_spark(sandbox, offline, monkeypatch, tmp_path):
 
 
 def test_method_and_window_on_report_lines():
-    from nh_workbench.sparkreader.spark import method_on_line, window_on_line
+    from sparknh_reader.spark import method_on_line, window_on_line
 
     assert method_on_line(" 41.8%  galaxyspace.core.Craters.makeCrater") == "galaxyspace.core.Craters.makeCrater"
     line = " 41.7%     3.4s            Craters.createCraters > Craters.makeCrater  (own 41.7%)"
@@ -1060,11 +1060,11 @@ def test_method_and_window_on_report_lines():
 
 
 async def test_spark_screen_keys_come_from_settings(sandbox, offline, monkeypatch, tmp_path):
-    from test_spark import profile_bytes
+    from spark_samples import profile_bytes
+    from sparknh_reader import spark
     from textual.widgets import Input
 
     from nh_workbench import tui_spark
-    from nh_workbench.sparkreader import spark
     from nh_workbench.tui_spark import SparkScreen
 
     cache = tmp_path / "cache"
@@ -1097,11 +1097,11 @@ async def test_spark_screen_keys_come_from_settings(sandbox, offline, monkeypatc
 
 
 async def test_spark_screen_heap_summary(sandbox, offline, monkeypatch, tmp_path):
-    from test_spark import HEAP_A, HEAP_B, heap_bytes
+    from spark_samples import HEAP_A, HEAP_B, heap_bytes
+    from sparknh_reader import spark
     from textual.widgets import Input
 
     from nh_workbench import tui_spark
-    from nh_workbench.sparkreader import spark
     from nh_workbench.tui import PromptScreen
     from nh_workbench.tui_spark import SparkScreen
 

@@ -4,9 +4,10 @@ A letter is a single typed character: the terminal UI's key, and the desktop UI'
 desktop UI's toolbar key, as Qt writes it (Ctrl+Shift+F). Overrides live in the config's [keys] and [shortcuts].
 """
 
+from sparknh_reader import keys as spark_keys
+from sparknh_reader.keys import KeyAction
+
 from .config import Config
-from .sparkreader import keys as spark_keys
-from .sparkreader.keys import KeyAction
 from .views import VIEWS, action_shown
 
 ACTIONS = [

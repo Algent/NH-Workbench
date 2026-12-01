@@ -75,15 +75,15 @@ from rich.console import Console, Group, RenderableType
 from rich.segment import Segment
 from rich.terminal_theme import TerminalTheme
 from rich.text import Text
+from sparknh_reader import skill_install as skill
+from sparknh_reader.qt import theme as gui_theme
+from sparknh_reader.qt.asyncloop import AsyncLoop
 
 from . import config, github, ops, pack, proc, render, views
 from . import keys as keytable
 from .config import Config
 from .gui_settings import open_folder
 from .models import CloneJob, PackEntry, RepoState, ReviewItem
-from .sparkreader import skill_install as skill
-from .sparkreader.qt import theme as gui_theme
-from .sparkreader.qt.asyncloop import AsyncLoop
 from .views import (
     HEADER_SORT,
     PACK_COLUMNS,
@@ -773,10 +773,36 @@ class KeepDialog(QDialog):
 # --- the window -----------------------------------------------------------------
 
 
-class MainWindow(QMainWindow):
-    title_suffix = " - NH Workbench"  # what the spark window needs of its host (sparkreader.qt.host.Host)
-    owns_updates = False
+class SparkHost:
+    """What the spark window needs of this app (sparknh_reader.qt.host.Host).
 
+    Its own object rather than MainWindow: the reader gives a host that has an open_settings method a ⚙ button
+    calling it with the window, and MainWindow's open_settings is this app's own Settings."""
+
+    title_suffix = " - NH Workbench"
+    owns_updates = False  # updated with this app, through its lock file
+
+    def __init__(self, main: "MainWindow") -> None:
+        self.main = main
+
+    @property
+    def theme_name(self) -> str:
+        return self.main.theme_name
+
+    def submit(self, coro: Coroutine) -> concurrent.futures.Future:
+        return self.main.loop.submit(coro)
+
+    def post(self, fn: Callable[[], None]) -> None:
+        self.main.post(fn)
+
+    def key_letters(self) -> dict[str, str]:
+        return keytable.letters(self.main.cfg)
+
+    def icon(self) -> QIcon:
+        return self.main.windowIcon()
+
+
+class MainWindow(QMainWindow):
     def __init__(self, cfg: Config, root_override: Path | None = None) -> None:
         super().__init__()
         self.cfg = cfg
@@ -970,15 +996,6 @@ class MainWindow(QMainWindow):
 
     # --- plumbing between the two threads
 
-    def submit(self, coro: Coroutine) -> concurrent.futures.Future:
-        return self.loop.submit(coro)
-
-    def key_letters(self) -> dict[str, str]:
-        return keytable.letters(self.cfg)
-
-    def icon(self) -> QIcon:
-        return self.windowIcon()
-
     def post(self, fn: Callable[[], None]) -> None:
         """Run fn on the Qt thread, from any thread; dropped once the window is gone."""
         try:
@@ -1068,6 +1085,8 @@ class MainWindow(QMainWindow):
             table.source.theme = self.theme
             table.source.set_rows(table.source.rows)  # rendered again, in place
         self._update_detail()
+        if getattr(self, "spark_window", None) is not None:  # it follows the theme and text size
+            self.spark_window.restyle()
 
     def set_font_size(self, size: int) -> None:
         """Change the text size everywhere, then size the rows and columns to it."""
@@ -1078,6 +1097,8 @@ class MainWindow(QMainWindow):
             if not table.dragged:
                 table.fit_columns()
         self._update_detail()
+        if getattr(self, "spark_window", None) is not None:  # it follows the theme and text size
+            self.spark_window.restyle()
 
     def _notify(self, text: str, warning: bool = False) -> None:
         """Show a message in the status bar and keep it in the history."""
@@ -1447,10 +1468,10 @@ class MainWindow(QMainWindow):
 
     def _open_tool(self, key: str | None) -> None:
         if key == "spark":
-            from .sparkreader.qt.window import SparkWindow
+            from sparknh_reader.qt.window import SparkWindow
 
             if self.spark_window is None:
-                self.spark_window = SparkWindow(self)
+                self.spark_window = SparkWindow(SparkHost(self))
             self.spark_window.show()
             self.spark_window.raise_()
             self.spark_window.activateWindow()
@@ -1782,6 +1803,7 @@ def main() -> None:
     """Entry point of nh-workbench-desktop and the desktop launchers: errors show in a window, not a console."""
     if config.move_old_dirs():  # as the CLI does: the tool was called gtnh-devenv-tools before
         skill.refresh_installed()
+    config.move_spark_cache()
     try:
         cfg = config.load()
     except config.ConfigError as e:

@@ -24,9 +24,9 @@ if sys.platform == "win32":
 from PySide6.QtCore import QEvent
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
+from sparknh_reader import spark
 
 from nh_workbench import config, gui
-from nh_workbench.sparkreader import spark
 
 IMAGES = Path(__file__).resolve().parent.parent / "wiki" / "images"
 THEME = "textual-dark"
@@ -156,13 +156,14 @@ def terminal(cfg: config.Config, repo: str, cols: int = 170, rows: int = 42) -> 
 
 
 def spark_window(cfg: config.Config, code: str) -> None:
+    from sparknh_reader.qt.window import SparkWindow, digest
+
     from nh_workbench import keys
-    from nh_workbench.sparkreader.qt.window import SparkWindow, digest
 
     app = setup(cfg)
 
     class Host:
-        """What the spark window needs of the main window (sparkreader.qt.host.Host)."""
+        """What the spark window needs of the main window (sparknh_reader.qt.host.Host)."""
 
         theme_name = THEME
         title_suffix = " - NH Workbench"
