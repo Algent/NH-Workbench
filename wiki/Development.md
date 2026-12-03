@@ -60,5 +60,6 @@ To work on both at once, layer a checkout of the reader over the locked release:
 uv run --with-editable ../SparkNH-Reader nh-workbench ...
 ```
 
-To move to a newer release: `uv lock --upgrade-package sparknh-reader`. The spark mod table, its
+To move to a newer release: `uv lock --upgrade-package sparknh-reader`, which is what Settings runs. The tool's own
+update puts a `uv.lock` changed only by that back before pulling, and locks the latest release again after. The spark mod table, its
 generator and the reader's own tests are in its repo.

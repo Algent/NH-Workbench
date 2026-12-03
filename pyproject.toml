@@ -7,8 +7,9 @@ license = "LGPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
+    "packaging>=24",
     "platformdirs>=4.14.5",
-    "sparknh-reader>=0.1.0rc4",  # the spark tool; uv lock --upgrade-package sparknh-reader for a newer release
+    "sparknh-reader>=0.1.0rc4",  # the spark tool: Settings, or uv lock --upgrade-package sparknh-reader, moves to a newer release
     "textual>=8.2.8",
     "tomlkit>=0.13",
     "typer>=0.29.1",

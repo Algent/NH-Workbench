@@ -1346,6 +1346,10 @@ class MainWindow(QMainWindow):
         if self._start("Updating NH Workbench", []) is not None:
             self.run(self.wb.update_tool())
 
+    def update_reader(self) -> None:
+        if self._start("Updating the spark tool", []) is not None:
+            self.run(self.wb.update_reader())
+
     def _line(self) -> tuple[str, list[tuple[str, str, str, str | None]], Callable[[str], None]] | None:
         """The selected line's name, its actions, and what runs one: the menu, toolbar and letters all use it."""
         st, entry, item, tool = self._selected(), self._selected_entry(), self._selected_pr(), self._selected_tool()

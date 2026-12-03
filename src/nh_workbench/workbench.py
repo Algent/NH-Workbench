@@ -12,7 +12,7 @@ from pathlib import Path
 
 from sparknh_reader import skill_install as skill
 
-from . import github, mirror, ops, pack, render, views
+from . import github, mirror, ops, pack, render, spark_update, views
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 
@@ -52,6 +52,7 @@ class Workbench:
         self.unlinked = False  # pack data came in during a batch: link it to every repo when the batch ends
         self.tool: RepoState | None = None  # the tool's own checkout, once fetched at start
         self.tool_updated = False
+        self.reader: spark_update.ReaderState | None = None  # the spark tool against PyPI, once checked at start
         self.mirroring = False
 
     @property
@@ -396,14 +397,21 @@ class Workbench:
     # --- the tool's own checkout ---------------------------------------------
 
     async def check_tool(self) -> None:
-        """Fetch the tool's own checkout once per start, and say when it has new commits."""
+        """Fetch the tool's own checkout and ask PyPI for the spark tool once per start, and say what is new."""
         path = views.tool_checkout()
         if path is None:
-            return
-        self.tool = await ops.fetch_repo(self.cfg, path)
-        behind = views.tool_behind(self.tool)
-        if behind:
-            self.notify(f"NH Workbench has {behind} new commit(s): {self.name_of('extras')} updates it", "information")
+            self.reader = await spark_update.check(None)
+        else:
+            self.tool, self.reader = await asyncio.gather(ops.fetch_repo(self.cfg, path), spark_update.check(path))
+            behind = views.tool_behind(self.tool)
+            if behind:
+                self.notify(
+                    f"NH Workbench has {behind} new commit(s): {self.name_of('extras')} updates it", "information"
+                )
+        reader = self.reader
+        if reader.behind:
+            how = f"{self.name_of('extras')} updates it" if path else "uv tool upgrade or uvx --refresh updates it"
+            self.notify(f"The spark tool {reader.latest} is out (you have {reader.installed}): {how}", "information")
 
     async def update_tool(self) -> None:
         async with self.job():
@@ -411,3 +419,13 @@ class Workbench:
             self.tool_updated = self.tool_updated or updated
             if message:
                 self.notify(message, "warning")
+            if self.reader:
+                self.reader.locked = spark_update.locked(views.tool_checkout())
+
+    async def update_reader(self) -> None:
+        path = views.tool_checkout()
+        if path is None or self.reader is None:
+            return
+        async with self.job():
+            self.reader, message = await spark_update.update(path, self.reader)
+            self.notify(message, "information" if self.reader.pending and not self.reader.behind else "warning")

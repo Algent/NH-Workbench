@@ -67,6 +67,7 @@ from .views import (
     org_shown,
     pack_detail,
     pr_matches,
+    reader_entry,
     repo_actions,
     repo_cells,
     repo_detail,
@@ -214,7 +215,9 @@ class RepoMenu(MenuScreen):
 
 
 class ExtrasMenu(MenuScreen):
-    def __init__(self, cfg: Config, info: PackInfo | None, update: tuple[str, str | None]) -> None:
+    def __init__(
+        self, cfg: Config, info: PackInfo | None, update: tuple[str, str | None], reader: tuple[str, str | None]
+    ) -> None:
         lines = [Text(f"Root: {cfg.root}", "dim"), Text(f"Config: {config.config_path()}", "dim")]
         if info:
             lines.append(render.pack_header(info))
@@ -234,6 +237,7 @@ class ExtrasMenu(MenuScreen):
             ("c", "config", "Open config folder", None),
             ("l", "logs", "Open logs and cache folder", None),
             ("n", "update", *update),
+            ("t", "reader", *reader),
         ]
         lines.append(Text("Clone missing repos, closed-source jars, built jars and the AI skill: Tools tab", "dim"))
         super().__init__(Text("Settings", "bold"), actions, Group(*lines))
@@ -475,6 +479,9 @@ class RepoApp(App[None]):
 
     def _tool_entry(self) -> tuple[str, str | None]:
         return tool_entry(self.wb.tool, self.wb.tool_updated)
+
+    def _reader_entry(self) -> tuple[str, str | None]:
+        return reader_entry(self.wb.reader)
 
     async def _update_tool(self) -> None:
         await self.wb.update_tool()
@@ -1140,7 +1147,9 @@ class RepoApp(App[None]):
     async def action_extras(self) -> None:
         if self._modal():
             return
-        choice = await self.push_screen_wait(ExtrasMenu(self.cfg, self.pack_info, self._tool_entry()))
+        choice = await self.push_screen_wait(
+            ExtrasMenu(self.cfg, self.pack_info, self._tool_entry(), self._reader_entry())
+        )
         if choice == "refresh":
             self.notify("Refreshing pack data...")
             await self.wb.refresh_pack()
@@ -1149,6 +1158,8 @@ class RepoApp(App[None]):
             self.action_open_folder(choice)
         elif choice == "update":
             await self._update_tool()
+        elif choice == "reader":
+            await self.wb.update_reader()
         elif choice == "unhide":
             # Number keys pick a repo; beyond nine, use the arrows.
             names = self.cfg.hidden

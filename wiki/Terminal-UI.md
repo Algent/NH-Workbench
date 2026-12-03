@@ -77,6 +77,8 @@ repo.
 - open the config or cache folder
 - update the tool itself: its checkout is fetched at start, and a notification says when there are new commits.
   Restart it after updating.
+- update the spark tool (sparknh-reader) to its latest release: PyPI is asked at start, and a notification says
+  when there is a newer one. It is locked in `uv.lock` and installed at the next start.
 
 To change a key, press `Enter` on an action, then the new key (`Backspace` puts back the default). A key already
 taken on one of that action's tabs is refused. Actions that are never on the same tab may share a key, as `r`

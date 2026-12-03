@@ -71,6 +71,7 @@ The buttons along the bottom act at once:
 - open the config or cache folder
 - change the keys and shortcuts, in a dialog of its own with its own Save
 - update the tool itself; as in the terminal UI, a message says when its checkout has new commits
+- update the spark tool to its latest release on PyPI; a message says when there is one
 
 ## Themes
 

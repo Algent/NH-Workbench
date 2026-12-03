@@ -268,6 +268,10 @@ class SettingsDialog(QDialog):
         self.update_button = QPushButton(f"{label}: {why}" if why else label)
         self.update_button.setEnabled(why is None)
         self.update_button.clicked.connect(lambda: (owner.update_tool(), self.update_button.setEnabled(False)))
+        label, why = views.reader_entry(owner.wb.reader)
+        self.reader_button = QPushButton(f"{label}: {why}" if why else label)
+        self.reader_button.setEnabled(why is None)
+        self.reader_button.clicked.connect(lambda: (owner.update_reader(), self.reader_button.setEnabled(False)))
         actions = QHBoxLayout()
         for button in (refresh_pack, config_folder, logs_folder, keys_button):
             actions.addWidget(button)
@@ -294,7 +298,10 @@ class SettingsDialog(QDialog):
         layout.addLayout(lists)
         layout.addWidget(pack_line)
         layout.addLayout(actions)
-        layout.addLayout(_row(self.update_button, QWidget()))
+        updates = QHBoxLayout()
+        updates.addWidget(self.update_button, 1)
+        updates.addWidget(self.reader_button, 1)
+        layout.addLayout(updates)
         layout.addWidget(where)
         layout.addWidget(buttons)
         if focus == "ide":

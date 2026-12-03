@@ -13,7 +13,7 @@ from rich.table import Table
 from rich.text import Text
 from sparknh_reader import skill_install as skill
 
-from . import APP_NAME, config, git, github, mirror, ops, pack, render
+from . import APP_NAME, config, git, github, mirror, ops, pack, render, spark_update
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 
@@ -458,13 +458,37 @@ def tool_entry(st: RepoState | None, updated: bool) -> tuple[str, str | None]:
     return label, f"up to date, {st.head or 'detached'} at {st.head_sha[:7]}"
 
 
+def reader_entry(st: spark_update.ReaderState | None) -> tuple[str, str | None]:
+    """Label of the Settings entry that updates the spark tool, and why it cannot be used now."""
+    label = "Update the spark tool"
+    if tool_checkout() is None:
+        return label, "installed as a package: uv tool upgrade or uvx --refresh"
+    if st is None:
+        return label, "checking for updates"
+    if st.pending and not st.behind:
+        return label, f"updated to {st.locked}: restart the tool to use it"
+    if st.error:
+        return label, f"could not check: {st.error}"
+    if st.behind:
+        return f"{label} ({st.locked or st.installed} → {st.latest})", None
+    return label, f"up to date, {config.SPARK} {st.installed}"
+
+
 async def update_tool(cfg: Config, st: RepoState | None) -> tuple[RepoState | None, str, bool]:
-    """Pull the tool's own checkout. Returns its new state, what to tell (a warning), and whether it updated."""
+    """Pull the tool's own checkout. Returns its new state, what to tell (a warning), and whether it updated.
+
+    A spark tool update leaves uv.lock changed, which would stop the pull: it is put back first, and the spark tool
+    locked at its latest release again after."""
     path = tool_checkout()
     if path is None or st is None or not st.tracked:
         return st, "", False
     subjects = await git.subjects_between(path, st.tracked, f"{st.tracked}@{{u}}") or []
+    relock = (
+        tool_behind(st) > 0 and await spark_update.only_lock_changed(path) and await spark_update.restore_lock(path)
+    )
     new = await ops.pull_repo(cfg, path)
+    if relock:
+        await spark_update.update(path, spark_update.ReaderState(spark_update.installed()))
     note = new.note
     if not note or note.kind != "updated":
         return new, f"Not updated: {note.text if note else 'nothing to pull'}", False

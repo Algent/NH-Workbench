@@ -637,6 +637,7 @@ name = "nh-workbench"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "packaging" },
     { name = "platformdirs" },
     { name = "sparknh-reader" },
     { name = "textual" },
@@ -662,6 +663,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "packaging", specifier = ">=24" },
     { name = "platformdirs", specifier = ">=4.14.5" },
     { name = "pyside6-essentials", marker = "extra == 'desktop'", specifier = ">=6.12.0" },
     { name = "sparknh-reader", specifier = ">=0.1.0rc4" },
@@ -1056,15 +1058,15 @@ wheels = [
 
 [[package]]
 name = "sparknh-reader"
-version = "0.1.0rc4"
+version = "0.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "platformdirs" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/38/e0/15aec9c2eb845f73d025be882b4ef0cc92e5a8fc75ef7c38a89e91a3c2ab/sparknh_reader-0.1.0rc4.tar.gz", hash = "sha256:e74ca1845f0109c8699a437fddf7a05dd904f7f012b2665cf12e1ccec4914b21", size = 128750, upload-time = "2026-12-01T22:51:21.315Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/80/7e4476f8126b5027361ebb7c3be96b59f35abea81481acee4878435b4209/sparknh_reader-0.1.0.tar.gz", hash = "sha256:5f2f92bc303b3d5dbfd6bb68d7f043323cccc8ac1c3b4634beb0307aadb72275", size = 128774, upload-time = "2026-12-01T23:08:27.544Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/92/32/63d2e62dae0876018562209f7ec59d4fe6a26182b4d5571b4ad943efd470/sparknh_reader-0.1.0rc4-py3-none-any.whl", hash = "sha256:a7f14e275e85d49061d7fa79110b641da1196a8be92d9b69b32ad6d47d88b37b", size = 134625, upload-time = "2026-12-01T22:51:20.3Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/cc/3fb3f61108b375e88140a9310b1baefe618bdd3cecaffbccbc32ccf48854/sparknh_reader-0.1.0-py3-none-any.whl", hash = "sha256:9181667db8c5810b20fbf7f04c17513f3e6ea3d06efa394cf2222bb095ddaba8", size = 134619, upload-time = "2026-12-01T23:08:26.368Z" },
 ]
 
 [package.optional-dependencies]

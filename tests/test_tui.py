@@ -1194,6 +1194,36 @@ async def test_tool_updates_itself(sandbox, offline, monkeypatch):
     assert RepoApp(sandbox.cfg)._tool_entry()[1].startswith("installed as a package")
 
 
+async def test_spark_tool_updates_from_settings(sandbox, offline, monkeypatch):
+    from nh_workbench import spark_update, views
+    from nh_workbench.tui import MenuScreen
+
+    (sandbox.work / "uv.lock").write_text('[[package]]\nname = "sparknh-reader"\nversion = "1.0"\n', encoding="utf-8")
+    monkeypatch.setattr(views, "tool_checkout", lambda: sandbox.work)
+    monkeypatch.setattr(spark_update, "installed", lambda: "1.0")
+    monkeypatch.setattr(spark_update, "_fetch", lambda: {"releases": {"1.0": [{}], "1.1": [{}]}})
+    updates = []
+
+    async def fake_update(path, st):
+        updates.append(path)
+        st.locked = "1.1"
+        return st, "Spark tool updated to 1.1 (was 1.0). Restart the tool to use it."
+
+    monkeypatch.setattr(spark_update, "update", fake_update)
+    app = RepoApp(sandbox.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settle(app, pilot)
+        assert app._reader_entry() == ("Update the spark tool (1.0 → 1.1)", None)
+        assert any("spark tool 1.1 is out" in n.message for n in app._notifications)
+        await pilot.press("x")
+        await pilot.pause()
+        assert isinstance(app.screen, MenuScreen)
+        await pilot.press("t")
+        await settle(app, pilot)
+        assert updates == [sandbox.work]
+        assert app._reader_entry()[1] == "updated to 1.1: restart the tool to use it"
+
+
 def test_action_shown_per_tab():
     from nh_workbench.views import action_shown
 

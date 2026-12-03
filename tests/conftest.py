@@ -78,6 +78,17 @@ def no_self_update(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_pypi(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The UI asks PyPI for the spark tool's latest release at start; tests must not."""
+    from nh_workbench import spark_update
+
+    def offline() -> dict:
+        raise OSError("no PyPI in tests")
+
+    monkeypatch.setattr(spark_update, "_fetch", offline)
+
+
+@pytest.fixture(autouse=True)
 def no_old_dirs_move(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every command moves the folders of the tool's old name; tests must not touch the real ones."""
     from nh_workbench import config
