@@ -33,7 +33,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import config, github, keys, mirror, mirror_agents, mirror_extra, ops, proc, render
+from . import config, github, keys, mirror, mirror_agents, mirror_extra, ops, proc, render, views
 from .config import Config
 from .models import CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 from .views import (
@@ -242,6 +242,7 @@ class ExtrasMenu(MenuScreen):
             ("l", "logs", "Open logs and cache folder", None),
             ("n", "update", *update),
             ("t", "reader", *reader),
+            ("p", "reader_checkout", f"Spark tool: run a checkout (now {cfg.spark_reader or 'the release'})", None),
         ]
         lines.append(Text("Clone missing repos, closed-source jars, built jars and the AI skill: Tools tab", "dim"))
         super().__init__(Text("Settings", "bold"), actions, Group(*lines))
@@ -1170,6 +1171,16 @@ class RepoApp(App[None]):
             return
         self.notify(f"Opening {st.name}")
 
+    async def _ask_reader_checkout(self) -> None:
+        hint = "Folder of a SparkNH-Reader checkout. Empty: the release from PyPI."
+        answer = await self.push_screen_wait(PromptScreen("Spark tool", str(self.cfg.spark_reader or ""), hint))
+        if answer is None:
+            return
+        if answer and not config.is_reader_checkout(Path(answer).expanduser()):
+            self.notify(f"Not a SparkNH-Reader checkout: {answer}", severity="error")
+        elif self._save_setting(("spark_reader",), answer or None, rescan=False, quiet=True):
+            self.notify(views.READER_CHANGED)
+
     async def _ask_ide(self, why: str = "") -> str | None:
         """Ask for the IntelliJ launcher and save it as ide_command. Returns it, or None when cancelled or cleared.
 
@@ -1219,6 +1230,8 @@ class RepoApp(App[None]):
             await self._update_tool()
         elif choice == "reader":
             await self.wb.update_reader()
+        elif choice == "reader_checkout":
+            await self._ask_reader_checkout()
         elif choice == "unhide":
             # Number keys pick a repo; beyond nine, use the arrows.
             names = self.cfg.hidden

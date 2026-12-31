@@ -28,6 +28,7 @@ Linux follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` when set. Folders from befo
 | `refresh_fetch` | `false` | Auto-refresh fetches every repo instead of only rescanning |
 | `pr_filters` | none | All PRs filters, set with `v`: `local`, `pack`, `unreviewed`, `stale` |
 | `compare` | `release` | The second version column, set with `b`: `release`, `experimental`, `previous_daily`, a version such as `2.9.0-RC-2`, or `none` to hide it |
+| `spark_reader` | none | Folder of a [SparkNH-Reader](https://github.com/GTNewHorizons/SparkNH-Reader) checkout to run the spark tool from, instead of its PyPI release; read at start |
 | `concurrency` | `8` | Repos handled at the same time |
 | `prune` | `true` | Drop stale remote-tracking refs on fetch |
 | `ide_command` | found automatically | IntelliJ launcher; `false` hides the IDE actions |

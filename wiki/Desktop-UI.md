@@ -64,7 +64,8 @@ letters are shared with the terminal UI; `Tab`, `Ctrl+Tab`, `Esc` and the letter
 ## Settings
 
 Open it with the cog at the end of the toolbar, `x` or `Ctrl+,`. It holds the theme, text size, repo folder,
-clone over SSH or HTTPS, auto-refresh interval and whether it fetches, the IntelliJ launcher (or none), hidden
+clone over SSH or HTTPS, a SparkNH-Reader checkout to run the spark tool from instead of its release, the build the
+second version column shows, auto-refresh interval and whether it fetches, the IntelliJ launcher (or none), hidden
 repos and protected branches. Save writes them to the config file, keeping its comments.
 
 The buttons along the bottom act at once:
@@ -73,7 +74,7 @@ The buttons along the bottom act at once:
 - open the config or cache folder
 - change the keys and shortcuts, in a dialog of its own with its own Save
 - update the tool itself; as in the terminal UI, a message says when its checkout has new commits
-- update the spark tool to its latest release on PyPI; a message says when there is one
+- update the spark tool to its latest release on PyPI (unless it runs from a checkout); a message says when there is one
 
 ## Themes
 

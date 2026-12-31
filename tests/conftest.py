@@ -4,8 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from nh_workbench import proc
-from nh_workbench.config import Config
+os.environ.setdefault("NH_WORKBENCH_SPARK_READER", "")  # the package, whatever the real config says: asked on import
+
+from nh_workbench import proc  # noqa: E402
+from nh_workbench.config import Config  # noqa: E402
+
+os.environ["NH_WORKBENCH_SPARK_READER"] = ""  # done with: a checkout given to test on is not a setting under test
 
 
 class Sandbox:
@@ -80,12 +84,16 @@ def no_self_update(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def no_pypi(monkeypatch: pytest.MonkeyPatch) -> None:
     """The UI asks PyPI for the spark tool's latest release at start; tests must not."""
+    from packaging.specifiers import SpecifierSet
+
     from nh_workbench import spark_update
 
     def offline() -> dict:
         raise OSError("no PyPI in tests")
 
     monkeypatch.setattr(spark_update, "_fetch", offline)
+    monkeypatch.setattr(spark_update, "_allowed", SpecifierSet)  # tests make up versions
+    monkeypatch.setattr(spark_update, "running_checkout", lambda: None)  # also when the tests run on a checkout
 
 
 @pytest.fixture(autouse=True)

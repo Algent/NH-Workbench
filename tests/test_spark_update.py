@@ -1,11 +1,19 @@
 """The spark tool's update from Settings: PyPI's latest release, uv.lock, and the self-update around it."""
 
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import sparknh_reader
+from packaging.specifiers import SpecifierSet
 
-from nh_workbench import proc, spark_update, views
+from nh_workbench import config, proc, spark_update, views
 from nh_workbench.spark_update import ReaderState
+
+REAL_ALLOWED = spark_update._allowed  # before conftest replaces it
 
 
 def lock(version: str) -> str:
@@ -22,6 +30,56 @@ def test_latest_release():
     assert spark_update.latest_release(data, pre=True) == "0.2.0rc1"
     assert spark_update.latest_release(data, pre=False) == "0.1.0"
     assert spark_update.latest_release({}, pre=True) == ""
+
+
+def test_only_releases_this_tool_works_with_are_offered():
+    data = releases("0.1.0", "0.1.7", "0.2.0", "0.3.0rc1")
+    assert spark_update.latest_release(data, pre=True, allowed=SpecifierSet(">=0.1.6,<0.2")) == "0.1.7"
+    assert "0.1.7" in REAL_ALLOWED() and "0.1.5" not in REAL_ALLOWED()  # refresh_outdated() came with 0.1.6
+
+
+def reader_copy(folder: Path) -> Path:
+    shutil.copytree(Path(sparknh_reader.__file__).parent, folder / "src" / "sparknh_reader")
+    return folder
+
+
+def test_the_reader_runs_from_the_checkout_set(tmp_path: Path):
+    checkout = reader_copy(tmp_path / "SparkNH-Reader")
+    code = "import nh_workbench.spark_update as s; print(s.sparknh_reader.app_name(), s.running_checkout())"
+
+    def run(value: str) -> str:
+        env = {**os.environ, config.SPARK_READER_ENV: value}
+        return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+
+    assert run(str(checkout)).strip() == f"nh-workbench {checkout.resolve()}"
+    assert run("") == run(str(tmp_path / "gone")) == "nh-workbench None\n"  # the installed package
+
+
+def test_the_checkout_comes_from_the_config_or_the_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "config_path", lambda: path)
+    monkeypatch.delenv(config.SPARK_READER_ENV, raising=False)
+    assert config.reader_checkout() is None
+    config.save_setting(("spark_reader",), "C:/dev/SparkNH-Reader", path)
+    assert config.reader_checkout() == config.load(path=path).spark_reader == Path("C:/dev/SparkNH-Reader")
+    monkeypatch.setenv(config.SPARK_READER_ENV, "")
+    assert config.reader_checkout() is None
+    monkeypatch.delenv(config.SPARK_READER_ENV)
+    path.write_text("spark_reader = ", encoding="utf-8")  # load() says so
+    assert config.reader_checkout() is None
+
+
+async def test_a_checkout_is_described_not_checked_against_pypi(sandbox, monkeypatch: pytest.MonkeyPatch):
+    sandbox.git(sandbox.work, "tag", "0.1.7")
+    monkeypatch.setattr(spark_update, "running_checkout", lambda: sandbox.work)
+    monkeypatch.setattr(spark_update, "_fetch", lambda: releases("9.9"))
+    st = await spark_update.check(sandbox.work)
+    assert (st.installed, st.latest, st.behind, st.newer) == ("0.1.7", "", False, False)
+    st.locked = "0.1.8"  # the lock is of the package, which is not what runs
+    assert not st.pending and views.reader_entry(st)[1] == f"runs from {sandbox.work} at 0.1.7"
+    (sandbox.work / "new.txt").touch()
+    (sandbox.work / "first.txt").write_text("edited", encoding="utf-8")
+    assert (await spark_update.check(None)).installed == "0.1.7-dirty"
 
 
 def test_locked(tmp_path: Path):

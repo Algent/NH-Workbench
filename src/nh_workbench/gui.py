@@ -1363,6 +1363,8 @@ class MainWindow(QMainWindow):
             self._rescan()
         elif any(keys == ("compare",) for keys, _ in changes):
             self.run(self.wb.compare())
+        if any(keys == ("spark_reader",) for keys, _ in changes):
+            self._notify(views.READER_CHANGED)
         return True
 
     def refresh_pack(self) -> None:
@@ -1863,7 +1865,7 @@ def run(cfg: Config, root_override: Path | None = None, verbose: bool = False) -
 def main() -> None:
     """Entry point of nh-workbench-desktop and the desktop launchers: errors show in a window, not a console."""
     if config.move_old_dirs():  # as the CLI does: the tool was called gtnh-devenv-tools before
-        skill.refresh_installed()
+        skill.refresh_outdated()
     config.move_spark_cache()
     try:
         cfg = config.load()

@@ -221,6 +221,13 @@ class SettingsDialog(QDialog):
         checkouts.addRow("Repo folder", _row(self.root, change_root))
         checkouts.addRow("Clone over", _row(self.protocol, QWidget()))
 
+        self.reader = QLineEdit(str(cfg.spark_reader or ""))
+        self.reader.setPlaceholderText("Empty: the release from PyPI. Or the folder of a SparkNH-Reader checkout")
+        self.reader.setClearButtonEnabled(True)
+        browse_reader = QPushButton("Browse...")
+        browse_reader.clicked.connect(self._pick_reader)
+        checkouts.addRow("Spark tool", _row(self.reader, browse_reader))
+
         self.compare = QComboBox()
         for _, value, label in views.compare_choices(owner.wb.pack_info, cfg):
             self.compare.addItem(label, value)
@@ -360,6 +367,12 @@ class SettingsDialog(QDialog):
         if folder:
             self.root.setText(folder)
 
+    def _pick_reader(self) -> None:
+        start = self.reader.text() or self.root.text()
+        folder = QFileDialog.getExistingDirectory(self, "SparkNH-Reader checkout", start)
+        if folder:
+            self.reader.setText(folder)
+
     def _pick_ide(self) -> None:
         start = str(Path(self.ide.text()).parent) if self.ide.text() else ""
         path, _ = QFileDialog.getOpenFileName(self, "IntelliJ launcher", start)
@@ -386,6 +399,12 @@ class SettingsDialog(QDialog):
             out.append((("root",), root))
         if self.protocol.currentData() != cfg.clone_protocol:
             out.append((("clone_protocol",), self.protocol.currentData()))
+        reader = self.reader.text().strip()
+        if reader != str(cfg.spark_reader or ""):
+            if reader and not config.is_reader_checkout(Path(reader).expanduser()):
+                self._error(f"Not a SparkNH-Reader checkout: {reader}")
+                return None
+            out.append((("spark_reader",), reader or None))
         compare = self.compare.currentData()
         if compare and compare != views.compare_value(self.owner.wb.pack_info, cfg):
             out.append((("compare",), None if compare == "release" else compare))

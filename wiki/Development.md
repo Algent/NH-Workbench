@@ -54,11 +54,19 @@ from PyPI (`uv.lock` pins the release) and adds its own parts:
 - Its spark files (saved profiles, MCP names) are in the reader's cache folder, shared with its standalone app.
   Older ones in this app's cache move there once (`config.move_spark_cache`).
 
-To work on both at once, layer a checkout of the reader over the locked release:
+To work on both at once, point this app at a checkout of the reader: Settings, Spark tool, in either UI
+(`spark_reader` in the config file). Every launcher then runs the reader from its `src` folder, as it is there, and
+`uv.lock` stays on the release for everyone else. The tests always run the locked release; to run them, or one
+command, on a checkout:
 
 ```
-uv run --with-editable ../SparkNH-Reader nh-workbench ...
+NH_WORKBENCH_SPARK_READER=../SparkNH-Reader uv run pytest
 ```
+
+Packages a checkout newly needs are not installed: `uv run --with ...` until they are in a release.
+
+The app accepts the releases `pyproject.toml` allows (`<0.2`) and offers no other: raise the bound along with the
+changes a new series needs.
 
 To move to a newer release: `uv lock --upgrade-package sparknh-reader`, which is what Settings runs. The tool's own
 update puts a `uv.lock` changed only by that back before pulling, and locks the latest release again after. The spark mod table, its

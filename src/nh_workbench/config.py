@@ -42,6 +42,7 @@ class Config:
     theme: str = ""  # the UI's theme (picked in the command palette), empty: Textual's default
     font_size: int = 0  # the desktop UI's text size in points, 0: its default
     pr_filters: tuple[str, ...] = ()  # filters on the All PRs tab, see github.PR_FILTERS
+    spark_reader: Path | None = None  # checkout of the spark reader to run instead of the package
     compare: str = "release"  # what the second version column shows: release, none (hidden) or a build's name
     ide_command: str | None = None
     ide_off: bool = False  # ide_command = false: no IDE actions at all
@@ -96,6 +97,25 @@ SPARK = "sparknh-reader"  # the spark tool's own name: its cache folder is share
 def spark_cache_dir() -> Path:
     """Saved spark profiles and the MCP name files, in the spark reader's folder (the standalone app sees them)."""
     return _cache_dir(SPARK)
+
+
+SPARK_READER_ENV = "NH_WORKBENCH_SPARK_READER"  # stands in for the spark_reader setting; empty: the package
+
+
+def reader_checkout() -> Path | None:
+    """The checkout of the spark reader to run instead of the installed package. Asked before anything imports the
+    reader, so before load(), which is what complains about a config file that cannot be read."""
+    folder = os.environ.get(SPARK_READER_ENV)
+    if folder is None:
+        try:
+            folder = tomllib.loads(config_path().read_text(encoding="utf-8")).get("spark_reader")
+        except (OSError, ValueError):
+            return None
+    return Path(str(folder)).expanduser() if folder else None
+
+
+def is_reader_checkout(folder: Path) -> bool:
+    return (folder / "src" / "sparknh_reader" / "__init__.py").is_file()
 
 
 def move_spark_cache() -> int:
@@ -182,6 +202,7 @@ def load(root: Path | None = None, path: Path | None = None) -> Config:
             clone_protocol="https" if str(data.get("clone_protocol", "ssh")).lower() == "https" else "ssh",
             refresh_fetch=bool(data.get("refresh_fetch", False)),
             pr_filters=tuple(str(f) for f in data.get("pr_filters", ())),
+            spark_reader=Path(str(r)).expanduser() if (r := data.get("spark_reader")) else None,
             compare=str(data.get("compare") or "release"),
             theme=str(data.get("theme", "")),
             font_size=max(0, int(data.get("font_size", 0))),

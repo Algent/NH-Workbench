@@ -80,6 +80,7 @@ repo.
   Restart it after updating.
 - update the spark tool (sparknh-reader) to its latest release: PyPI is asked at start, and a notification says
   when there is a newer one. It is locked in `uv.lock` and installed at the next start.
+- run the spark tool from a checkout of SparkNH-Reader instead of its release (for working on it)
 
 To change a key, press `Enter` on an action, then the new key (`Backspace` puts back the default). A key already
 taken on one of that action's tabs is refused. Actions that are never on the same tab may share a key, as `r`

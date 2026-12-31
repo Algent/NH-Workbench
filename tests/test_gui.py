@@ -605,7 +605,7 @@ def test_first_start_offers_the_likely_folder(sandbox, monkeypatch, tmp_path):
 def test_desktop_launcher_moves_the_old_dirs(sandbox, monkeypatch):
     refreshed = []
     monkeypatch.setattr(gui.config, "move_old_dirs", lambda: [("old", "new")])
-    monkeypatch.setattr(gui.skill, "refresh_installed", lambda: refreshed.append(True))
+    monkeypatch.setattr(gui.skill, "refresh_outdated", lambda: refreshed.append(True))
     monkeypatch.setattr(gui.config, "load", lambda: sandbox.cfg)
     monkeypatch.setattr(gui, "run", lambda cfg: 0)
     with pytest.raises(SystemExit):
@@ -629,6 +629,10 @@ def test_settings_dialog_saves_and_reloads(window, sandbox, monkeypatch, tmp_pat
     dialog.minutes.setValue(5)
     dialog.protocol.setCurrentIndex(dialog.protocol.findData("https"))
     dialog.ide_off.setChecked(True)
+    reader = tmp_path / "SparkNH-Reader"
+    (reader / "src" / "sparknh_reader").mkdir(parents=True)
+    (reader / "src" / "sparknh_reader" / "__init__.py").touch()
+    dialog.reader.setText(str(reader))
     dialog.hidden.takeItem(0)
     dialog.kept.takeItem(0)  # repo  a
     dialog.accept()
@@ -636,6 +640,7 @@ def test_settings_dialog_saves_and_reloads(window, sandbox, monkeypatch, tmp_pat
     cfg = config.load()
     assert (cfg.refresh_minutes, cfg.clone_protocol, cfg.ide_off) == (5, "https", True)
     assert cfg.hidden == [] and cfg.kept == [("repo", "b")]
+    assert cfg.spark_reader == reader and any("Restart the tool" in text for _, text, _ in window.history)
     assert window.cfg.ide_off and not window.tab_actions["open_ide"].isVisible()
 
     errors = []

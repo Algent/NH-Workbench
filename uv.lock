@@ -666,7 +666,7 @@ requires-dist = [
     { name = "packaging", specifier = ">=24" },
     { name = "platformdirs", specifier = ">=4.14.5" },
     { name = "pyside6-essentials", marker = "extra == 'desktop'", specifier = ">=6.12.0" },
-    { name = "sparknh-reader", specifier = ">=0.1.0rc4" },
+    { name = "sparknh-reader", specifier = ">=0.1.6,<0.2" },
     { name = "sparknh-reader", extras = ["desktop"], marker = "extra == 'desktop'" },
     { name = "textual", specifier = ">=8.2.8" },
     { name = "textual-serve", marker = "extra == 'web'", specifier = ">=1.1.3" },
@@ -1058,15 +1058,15 @@ wheels = [
 
 [[package]]
 name = "sparknh-reader"
-version = "0.1.0"
+version = "0.1.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "platformdirs" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/35/80/7e4476f8126b5027361ebb7c3be96b59f35abea81481acee4878435b4209/sparknh_reader-0.1.0.tar.gz", hash = "sha256:5f2f92bc303b3d5dbfd6bb68d7f043323cccc8ac1c3b4634beb0307aadb72275", size = 128774, upload-time = "2026-12-01T23:08:27.544Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/04/9c/5a6f6d852e5a351d7902d3687edabac2d22a4696783f92699539b558a41a/sparknh_reader-0.1.7.tar.gz", hash = "sha256:0f3da3008b817e4a5aaada53ce9fbecc66db0cb98c4429196b327481b24894bb", size = 164593, upload-time = "2026-12-26T16:56:57.548Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b9/cc/3fb3f61108b375e88140a9310b1baefe618bdd3cecaffbccbc32ccf48854/sparknh_reader-0.1.0-py3-none-any.whl", hash = "sha256:9181667db8c5810b20fbf7f04c17513f3e6ea3d06efa394cf2222bb095ddaba8", size = 134619, upload-time = "2026-12-01T23:08:26.368Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/68/e5aeec627b0bcf3df8dd8d44f57cca8fda4011329ca67fe9403d830d6a53/sparknh_reader-0.1.7-py3-none-any.whl", hash = "sha256:9fa41f856a2af51d83e78456ae2d2f141fd01f871b0ee5b2a3cd7aa7b20b6542", size = 172395, upload-time = "2026-12-26T16:56:56.371Z" },
 ]
 
 [package.optional-dependencies]

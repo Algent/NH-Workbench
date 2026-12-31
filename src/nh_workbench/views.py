@@ -500,9 +500,14 @@ def tool_entry(st: RepoState | None, updated: bool) -> tuple[str, str | None]:
     return label, f"up to date, {st.head or 'detached'} at {st.head_sha[:7]}"
 
 
+READER_CHANGED = "Saved. Restart the tool to use this spark tool."
+
+
 def reader_entry(st: spark_update.ReaderState | None) -> tuple[str, str | None]:
     """Label of the Settings entry that updates the spark tool, and why it cannot be used now."""
     label = "Update the spark tool"
+    if st and st.checkout:
+        return label, f"runs from {st.checkout}{f' at {st.installed}' if st.installed else ''}"
     if tool_checkout() is None:
         return label, "installed as a package: uv tool upgrade or uvx --refresh"
     if st is None:

@@ -36,7 +36,7 @@ def main(
     if moved:
         from sparknh_reader import skill_install as skill
 
-        skill.refresh_installed()  # an installed skill from before the rename only knows the old name
+        skill.refresh_outdated()  # an installed skill from before the rename only knows the old name
     config.move_spark_cache()  # the spark files are the spark reader's now
     try:
         cfg = config.load(root)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from sparknh_reader import skill_install as skill
 
-from . import github, mirror, ops, pack, render, spark_update, views
+from . import config, github, mirror, ops, pack, render, spark_update, views
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 
@@ -417,6 +417,10 @@ class Workbench:
                     f"NH Workbench has {behind} new commit(s): {self.name_of('extras')} updates it", "information"
                 )
         reader = self.reader
+        wanted = config.reader_checkout()
+        if wanted and not reader.checkout:
+            text = f"No spark reader checkout at {wanted}: the installed {reader.installed} runs instead"
+            self.notify(f"{text} ({self.name_of('extras')} changes it)", "warning")
         if reader.behind:
             how = f"{self.name_of('extras')} updates it" if path else "uv tool upgrade or uvx --refresh updates it"
             self.notify(f"The spark tool {reader.latest} is out (you have {reader.installed}): {how}", "information")
@@ -432,7 +436,7 @@ class Workbench:
 
     async def update_reader(self) -> None:
         path = views.tool_checkout()
-        if path is None or self.reader is None:
+        if path is None or self.reader is None or self.reader.checkout:
             return
         async with self.job():
             self.reader, message = await spark_update.update(path, self.reader)

@@ -2,7 +2,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from textual.widgets import DataTable, Tabs
+from textual.widgets import DataTable, Input, Tabs
 
 from nh_workbench import github, pack, proc, views
 from nh_workbench.models import PackEntry, PackInfo, PrInfo, ReviewItem
@@ -1398,3 +1398,34 @@ async def test_second_version_column_follows_the_build_picked(sandbox, offline, 
         await pilot.press("b", "r")
         await settle(app, pilot)
         assert headers(repos)[6] == "Release" and "compare" not in cfg_file.read_text(encoding="utf-8")
+
+
+async def test_spark_tool_from_a_checkout_is_set_in_settings(sandbox, offline, monkeypatch, tmp_path):
+    from nh_workbench import config
+
+    cfg_file = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "config_path", lambda: cfg_file)
+    config.save_setting(("root",), str(sandbox.root), cfg_file)
+    reader = tmp_path / "SparkNH-Reader"
+    (reader / "src" / "sparknh_reader").mkdir(parents=True)
+    (reader / "src" / "sparknh_reader" / "__init__.py").touch()
+    monkeypatch.setattr(config, "reader_checkout", lambda: tmp_path / "gone")
+    app = RepoApp(sandbox.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settle(app, pilot)
+        assert any("No spark reader checkout at" in n.message for n in app._notifications)
+
+        async def answer(text: str) -> None:
+            await pilot.press("x", "p")
+            await pilot.pause()
+            app.screen.query_one(Input).value = text
+            await pilot.press("enter")
+            await settle(app, pilot)
+
+        await answer(str(tmp_path))
+        assert any("Not a SparkNH-Reader checkout" in n.message for n in app._notifications)
+        assert app.cfg.spark_reader is None
+        await answer(str(reader))
+        assert app.cfg.spark_reader == reader and any("Restart the tool" in n.message for n in app._notifications)
+        await answer("")
+        assert app.cfg.spark_reader is None and "spark_reader" not in cfg_file.read_text(encoding="utf-8")
