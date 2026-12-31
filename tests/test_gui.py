@@ -83,6 +83,11 @@ def loaded(window) -> None:
     wait_for(lambda: window.model.rows and not window.running and window.pack.source.rows)
 
 
+def detail_text(window) -> str:
+    """The detail pane's text on one line: where it wraps depends on the system's fonts."""
+    return " ".join(window.detail.toPlainText().split())
+
+
 def test_text_html_keeps_colors_and_escapes():
     app = QApplication.instance() or QApplication([])
     theme = gui.theme_for(app.palette())
@@ -96,7 +101,7 @@ def test_window_lists_repos_and_fetches(window, sandbox):
     loaded(window)
     assert [st.name for st in window.model.rows] == ["repo"]
     assert window.tabs.tabText(0).split() == ["All", "1"]
-    assert "repo" in window.detail.toPlainText()
+    assert "repo" in detail_text(window)
 
     window.filter.setText("nothing")
     assert window.repos.proxy.rowCount() == 0
@@ -129,7 +134,7 @@ def test_pack_tab_lists_mods_and_clones(window, sandbox, monkeypatch):
     assert window.pack.proxy.rowCount() == 1
     window.pack.selectRow(0)
     assert window._selected_entry().name == "Missing" and window._selected() is None
-    assert "press c to clone o/m" in window.detail.toPlainText()
+    assert "press c to clone o/m" in detail_text(window)
 
     window.pack.setFocus()
     QTest.keyClick(window.pack, Qt.Key.Key_C)  # as in the terminal UI: c clones the selected mod
@@ -181,7 +186,7 @@ def test_my_prs_tab_lists_and_opens(window, monkeypatch):
     assert window.table is window.mine and window._selected_pr().pr.number == 7
     cells = [window.mine.proxy.index(0, c).data() for c in range(len(window.mine.source.columns))]
     assert cells[0] == "m" and "#7 open" in cells[1] and cells[4] == "\u2014"
-    assert "branch not checked out here" in window.detail.toPlainText()
+    assert "branch not checked out here" in detail_text(window)
 
     window.filter.setText("<100")  # the TUI's size filter: 150 changed lines is too many
     assert window.mine.proxy.rowCount() == 0
@@ -229,7 +234,7 @@ def test_reviews_tab_and_team_requests(window, monkeypatch):
     assert window.table is window.reviews and window.reviews.proxy.rowCount() == 1  # team ones not loaded
     cells = [window.reviews.proxy.index(0, c).data() for c in range(len(window.reviews.source.columns))]
     assert cells[:3] == ["you", "m", cells[2]] and cells[4] == "ann" and "#1 open" in cells[2]
-    assert "not checked out" in window.detail.toPlainText()
+    assert "not checked out" in detail_text(window)
 
     window.reviews.setFocus()
     QTest.keyClick(window.reviews, Qt.Key.Key_T)  # as in the terminal UI: t adds the team requests
@@ -290,7 +295,7 @@ def test_all_prs_tab(window, monkeypatch, tmp_path):
     assert config.load(path=tmp_path / "config.toml").pr_filters == ("unreviewed",)
 
     window.org.selectRow(0)
-    assert "Enter or w: open" in window.detail.toPlainText()
+    assert "Enter or w: open" in detail_text(window)
     count = len(searches)
     QTest.keyClick(window.org, Qt.Key.Key_R)  # r: search again
     wait_for(lambda: len(searches) == count + 1 and not window.wb.org_searching)
@@ -307,7 +312,7 @@ def test_tools_tab(window, monkeypatch, tmp_path):
     window.tabs.setCurrentIndex(tools)
     assert [window.tools.proxy.index(r, 0).data() for r in range(6)][:2] == ["spark profiles", "Clone missing repos"]
     window.tools.selectRow(2)
-    assert window._selected_tool() == "jars" and "Closed-source mods in the pack: 1" in window.detail.toPlainText()
+    assert window._selected_tool() == "jars" and "Closed-source mods in the pack: 1" in detail_text(window)
 
     downloads = []
 
@@ -472,7 +477,7 @@ def test_second_version_column_follows_the_build_picked(window, sandbox, monkeyp
     window.set_compare("experimental")
     wait_for(lambda: window.pack.source.headers[at] == "Experimental (#144, 11d)")
     assert names() == ["Same"] and window.repos.source.headers[gui.REPO_COLUMNS.index("Compared")] == "Experimental"
-    assert "#144 exp-cfg · 11d ago (older than the daily)" in window.detail.toPlainText()
+    assert "#144 exp-cfg · 11d ago (older than the daily)" in detail_text(window)
 
     dialog = SettingsDialog(window)
     assert dialog.compare.currentData() == "experimental" and dialog.changes() == []
@@ -1060,7 +1065,7 @@ def test_pr_tabs_say_that_gh_is_missing(window, monkeypatch):
     window._reload_prs()
     wait_for(lambda: any("not installed" in text for _, text, _ in window.history) and not window.wb.depth)
     window._all_loaded(window.model.rows, [], {})
-    assert "not installed" in window.detail.toPlainText() and "Check the setup" in window.detail.toPlainText()
+    assert "not installed" in detail_text(window) and "Check the setup" in detail_text(window)
 
 
 def test_another_folder_picked_during_a_batch_is_scanned_after_it(window, sandbox, monkeypatch, tmp_path):
