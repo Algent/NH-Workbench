@@ -829,7 +829,8 @@ class MainWindow(QMainWindow):
         if icon.is_file():
             self.setWindowIcon(QIcon(str(icon)))
         self._build()
-        self.resize(1400, 820)
+        room = self.screen().availableGeometry().width()
+        self.resize(min(max(1400, self.toolbar.sizeHint().width()), max(room, 1400)), 820)  # large text needs more
         self._warn_key_clashes()
         self._rescan()
         self.run(self.wb.check_tool())
@@ -846,7 +847,8 @@ class MainWindow(QMainWindow):
         self.addToolBar(bar)
         # Named like the terminal UI's actions: action_shown() decides on which tabs each one appears.
         self.tab_actions: dict[str, QAction] = {}
-        # Keys and the tooltips naming them: _apply_keys, from the config.
+        # Keys, and the labels and tooltips naming them: _apply_keys, from the config.
+        self.labels: dict[str, str] = {}
         self.tips: dict[str, str] = {}
         for action_id, label, slot, tip in (
             ("fetch", "Fetch all", lambda: self._operate("Fetching", ops.fetch_repo), "Fetch every repo"),
@@ -872,7 +874,7 @@ class MainWindow(QMainWindow):
             ("open_ide", "Open in IntelliJ", lambda: self._act("ide"), "Open the checkout of the line"),
         ):
             action = QAction(label, self)
-            self.tips[action_id] = tip
+            self.labels[action_id], self.tips[action_id] = label, tip
             action.triggered.connect(slot)
             bar.addAction(action)
             self.tab_actions[action_id] = action
@@ -1304,7 +1306,7 @@ class MainWindow(QMainWindow):
     # --- settings
 
     def _apply_keys(self) -> None:
-        """Shortcuts, letters and the tooltips naming them, from the config."""
+        """Shortcuts, letters, and the toolbar labels and tooltips naming them, from the config."""
         self.letters = keytable.letters(self.cfg)
         if getattr(self, "spark_window", None) is not None:  # its hint and buttons name the spark keys
             self.spark_window._show_keys()
@@ -1313,6 +1315,8 @@ class MainWindow(QMainWindow):
             action.setShortcut(QKeySequence(shortcuts[action_id]))
         for action_id, tip in self.tips.items():
             letter = self.letters[action_id]
+            key = (letter or shortcuts[action_id]).replace("&", "&&")  # a lone & underlines the next character
+            self.tab_actions[action_id].setText(self.labels[action_id] + (f" ({key})" if key else ""))
             if action_id in ("fetch", "pull"):
                 letter += f"; {self.letters[action_id + '_one']}: the selected one"
             keys = ", ".join(k for k in (letter, shortcuts[action_id]) if k)

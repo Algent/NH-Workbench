@@ -932,10 +932,14 @@ def test_keys_dialog_saves_letters_and_shortcuts(window, monkeypatch, tmp_path):
     assert window.tab_actions["fetch"].shortcut() == QKeySequence("Ctrl+Alt+F")
     assert window.tab_actions["fetch"].toolTip() == "Fetch every repo (g; F: the selected one, Ctrl+Alt+F)"
     assert window.key_actions["quit"].shortcut().isEmpty()
+    assert (
+        window.tab_actions["fetch"].text() == "Fetch all (g)" and window.tab_actions["pull"].text() == "Pull safe (f)"
+    )
 
     dialog = KeysDialog(window)
     dialog._defaults()
     dialog.accept()
+    assert window.tab_actions["fetch"].text() == "Fetch all (f)"
     assert config.load().keys == {} and config.load().shortcuts == {}
     assert window.tab_actions["fetch"].shortcut() == QKeySequence("Ctrl+Shift+F")
 

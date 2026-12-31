@@ -58,7 +58,8 @@ The terminal UI's [keys](Terminal-UI#keys) work the same way, on the same tabs: 
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 
-Each toolbar button's tooltip gives its letter and its shortcut. Both can be changed: Settings, Keys. The
+Each toolbar button shows its letter, which works while the list has the focus; its tooltip also gives the
+shortcut, which always works. Both can be changed: Settings, Keys. The
 letters are shared with the terminal UI; `Tab`, `Ctrl+Tab`, `Esc` and the letters inside menus stay as they are.
 
 ## Settings
