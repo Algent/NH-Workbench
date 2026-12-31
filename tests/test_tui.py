@@ -13,7 +13,7 @@ org_searches: list[str] = []
 
 @pytest.fixture
 def offline(monkeypatch):
-    async def no_prs(states):
+    async def no_prs(states, **_):
         return github.PrData()
 
     loads = []
@@ -738,7 +738,7 @@ async def test_cleanup_switches_parked_repos_to_main_first(sandbox, offline, mon
         sandbox.commit(sandbox.work, name.replace("/", "-"))
     tips = {name: sandbox.sha(sandbox.work, name) for name in ("algent/one", "algent/two")}
 
-    async def merged(states):
+    async def merged(states, **_):
         data = github.PrData()
         for number, (name, tip) in enumerate(tips.items(), 1):
             data.prs[("repo", name)] = PrInfo(number, "MERGED", False, None, None, tip, "", "")
@@ -1429,3 +1429,15 @@ async def test_spark_tool_from_a_checkout_is_set_in_settings(sandbox, offline, m
         assert app.cfg.spark_reader == reader and any("Restart the tool" in n.message for n in app._notifications)
         await answer("")
         assert app.cfg.spark_reader is None and "spark_reader" not in cfg_file.read_text(encoding="utf-8")
+
+
+async def test_cleanup_and_to_main_say_what_they_wait_for(sandbox, offline):
+    app = RepoApp(sandbox.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settle(app, pilot)
+        app.wb.busy = "Fetching"
+        await pilot.press("d", "m")
+        await settle(app, pilot)
+        app.wb.busy = ""
+        told = [n.message for n in app._notifications]
+        assert told.count("Fetching is still running") == 2

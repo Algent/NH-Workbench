@@ -24,7 +24,7 @@ searches: list[str] = []
 
 @pytest.fixture
 def window(sandbox, monkeypatch):
-    async def no_prs(states):
+    async def no_prs(states, **_):
         return github.PrData()
 
     async def fake_pack(cfg, force=False):
@@ -659,7 +659,7 @@ def test_to_main_and_cleanup(window, sandbox, monkeypatch, tmp_path):
         sandbox.commit(sandbox.work, name.replace("/", "-"))
     tips = {name: sandbox.sha(sandbox.work, name) for name in ("algent/one", "algent/two")}
 
-    async def merged(states):
+    async def merged(states, **_):
         data = github.PrData()
         for number, (name, tip) in enumerate(tips.items(), 1):
             data.prs[("repo", name)] = PrInfo(number, "MERGED", False, None, None, tip, "", "")
@@ -801,7 +801,7 @@ def test_cells_are_not_cut_short(window):
     loaded(window)
     st = window.model.rows[0]
     st.subject = "x" * 120
-    window.model.update_row(st)
+    window.model.update_rows([st])
     assert "x" * 120 in window.model._cells[0][gui.REPO_COLUMNS.index("Last commit")][0]
 
 
@@ -959,3 +959,41 @@ def test_the_spark_window_gets_its_own_host(window):
         assert sw.host.theme_name == "nord"  # followed, and the window painted again (restyle)
     finally:
         sw.close()
+
+
+def test_repos_arriving_together_are_drawn_once(window, sandbox):
+    from dataclasses import replace
+
+    loaded(window)
+    wait_for(lambda: not window.progress.isVisible() and not window.flush_timer.isActive())
+    drawn = []
+    window.model.dataChanged.connect(lambda *_: drawn.append("changed"))
+    window.model.rowsInserted.connect(lambda *_: drawn.append("added"))
+    st = window.model.rows[0]
+    more = [replace(st, path=sandbox.root / name, name=name) for name in ("one", "two")]
+    for new in (replace(st, subject="new subject"), *more):
+        window._repo_loaded(new)
+    assert drawn == []
+    wait_for(lambda: len(window.model.rows) == 3)
+    assert drawn == ["changed", "added"] and window.model.rows[0].subject == "new subject"
+    assert window.tabs.tabText(window.tab_index("all")).endswith("3")
+
+
+def test_buttons_work_while_github_answers(window, monkeypatch):
+    loaded(window)
+    answer = asyncio.Event()
+
+    async def slow(states, on_step=None):
+        on_step(0, 3)
+        await answer.wait()
+        return github.PrData(error="no answer")
+
+    monkeypatch.setattr(github, "fetch_prs", slow)
+    window._rescan()
+    wait_for(lambda: window.message.text() == "Asking GitHub about PRs...")
+    assert window.progress.maximum() == 3 and window.tab_actions["cleanup"].isEnabled() and not window.running
+    window._cleanup(list(window.model.rows))
+    wait_for(lambda: window.running)
+    window.loop.loop.call_soon_threadsafe(answer.set)
+    wait_for(lambda: not window.running and not window.progress.isVisible())
+    wait_for(lambda: "There may be some: no answer" in window.message.text())

@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -18,6 +18,7 @@ _FRAGMENT = (
     " headRepositoryOwner { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }"
 )
 _CHUNK = 20  # branch lookups per GraphQL request
+_AT_ONCE = 16  # requests: more start a gh process each and risk GitHub's limit
 
 
 @dataclass(frozen=True)
@@ -161,11 +162,33 @@ def _chunks(states: Iterable[RepoState]) -> list[list[Target]]:
     return chunks
 
 
-async def fetch_prs(states: Iterable[RepoState]) -> PrData:
-    """Resolve PRs for every non-main local branch and each repo's canonical name, through the gh CLI."""
+async def fetch_prs(states: Iterable[RepoState], on_step: Callable[[int, int], None] | None = None) -> PrData:
+    """Resolve PRs for every non-main local branch and each repo's canonical name, through the gh CLI.
+
+    on_step: requests answered so far, out of how many."""
     result = PrData()
     chunks = _chunks(states)
-    answers = await asyncio.gather(*(_graphql(build_query(chunk)) for chunk in chunks))
+    slots = asyncio.Semaphore(_AT_ONCE)
+    done = answered = 0
+    last_error = None
+
+    async def ask(chunk: list[Target]) -> tuple[dict | None, str | None]:
+        nonlocal done, answered, last_error
+        async with slots:
+            if done >= _AT_ONCE and not answered:  # GitHub is out of reach: do not wait out every request
+                data, error = None, last_error
+            else:
+                data, error = await _graphql(build_query(chunk))
+        done += 1
+        answered += data is not None
+        last_error = error or last_error
+        if on_step:
+            on_step(done, len(chunks))
+        return data, error
+
+    if on_step and chunks:
+        on_step(0, len(chunks))
+    answers = await asyncio.gather(*(ask(chunk) for chunk in chunks))
     failed: list[str] = []
     for chunk, (data, error) in zip(chunks, answers, strict=True):
         if data is None:

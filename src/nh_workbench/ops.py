@@ -108,7 +108,12 @@ async def pull_repo(cfg: Config, path: Path, dry_run: bool = False) -> RepoState
     return st
 
 
-async def pack_progress(states: Iterable[RepoState], release_branch: str = "", limit: int = 8) -> None:
+async def pack_progress(
+    states: Iterable[RepoState],
+    release_branch: str = "",
+    limit: int = 8,
+    on_done: Callable[[object], None] | None = None,
+) -> None:
     """Measure each repo against the pack, as of the last fetch.
 
     daily_ahead: commits on main that the version in the daily lacks (merged, not in a daily yet).
@@ -135,7 +140,7 @@ async def pack_progress(states: Iterable[RepoState], release_branch: str = "", l
             if subjects is not None:
                 st.release_ahead, st.release_commits = len(subjects), subjects
 
-    await run_all(states, one, limit)
+    await run_all(states, one, limit, on_done)
 
 
 def to_main_candidates(states: Iterable[RepoState]) -> list[RepoState]:
@@ -329,16 +334,20 @@ async def _switch_to(st: RepoState, name: str) -> str | None:
 
 
 async def cleanup_candidates(
-    states: Iterable[RepoState], parked: bool = False
+    states: Iterable[RepoState],
+    parked: bool = False,
+    limit: int = 8,
+    on_step: Callable[[int, int], None] | None = None,
 ) -> tuple[list[tuple[RepoState, Branch]], list[tuple]]:
     """Split merged-PR branches into safe to delete and kept ones.
 
     With parked, the checked-out branch counts too when the repo can switch back to main first (see to_main).
     Kept entries are (repo, branch, n): n local commits are not in the PR, or None if that could not be checked.
+    on_step: merged branches checked so far, out of how many; some need a fetch.
     """
     states = list(states)
     switchable = {st.path for st in to_main_candidates(states)} if parked else set()
-    safe, kept = [], []
+    merged = []
     for st in states:
         for br in st.branches:
             pr = br.pr
@@ -346,17 +355,32 @@ async def cleanup_candidates(
             in_use = current or br.name == st.tracked or st.checked_out_elsewhere(br.name)
             if in_use or br.keep or not pr or pr.state != "MERGED":
                 continue
-            extra = 0
-            if br.sha != pr.head_sha:
-                # The PR may have moved on after the last local fetch of its branch.
-                if not await git.has_commit(st.path, pr.head_sha) and st.origin:
-                    await git.fetch_pr_head(st.path, st.origin.name, pr.number)
-                extra = await git.commits_not_in(st.path, pr.head_sha, br.sha)
-            if extra == 0:
-                safe.append((st, br))
-            else:
-                kept.append((st, br, extra))
-    return safe, kept
+            merged.append((st, br))
+
+    async def extra_commits(item: tuple[RepoState, Branch]) -> int | None:
+        st, br = item
+        pr = br.pr
+        if br.sha == pr.head_sha:
+            return 0
+        # The PR may have moved on after the last local fetch of its branch.
+        if not await git.has_commit(st.path, pr.head_sha) and st.origin:
+            async with _fetch_lock(st):
+                await git.fetch_pr_head(st.path, st.origin.name, pr.number)
+        return await git.commits_not_in(st.path, pr.head_sha, br.sha)
+
+    done = 0
+
+    def on_done(_extra: int | None) -> None:
+        nonlocal done
+        done += 1
+        if on_step:
+            on_step(done, len(merged))
+
+    if on_step and merged:
+        on_step(0, len(merged))
+    extras = await run_all(merged, extra_commits, limit, on_done)
+    found = list(zip(merged, extras, strict=True))
+    return [item for item, extra in found if extra == 0], [(*item, extra) for item, extra in found if extra != 0]
 
 
 def orphaned_remotes(doomed: Iterable[tuple[RepoState, Branch]]) -> list[tuple[RepoState, Remote]]:

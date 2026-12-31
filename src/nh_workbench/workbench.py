@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 
 from sparknh_reader import skill_install as skill
@@ -39,6 +40,10 @@ class Workbench:
         self.name_of = name_of or (lambda action: action)
         self.states: dict[str, RepoState] = {}
         self.prs = github.PrData()
+        self.prs_error: str | None = None  # why GitHub did not tell the PRs of some branches, last time
+        self.prs_loads = 0  # loads that will bring the PRs of the local branches
+        self.prs_loaded = asyncio.Event()  # none of them is still to come
+        self.prs_loaded.set()
         self.pack_info: PackInfo | None = None
         self.mine: list[ReviewItem] = []
         self.reviews: list[ReviewItem] = []
@@ -71,6 +76,23 @@ class Workbench:
             if not self.depth:
                 self.on_progress("", 0, 0)
 
+    def _step(self, label: str, done: int, total: int) -> None:
+        """Progress of work that lets the UI start a batch meanwhile, whose own progress then goes first."""
+        if not self.busy:
+            self.on_progress(label, done, total)
+
+    @contextlib.contextmanager
+    def _loading_prs(self):
+        """Around a load that ends with the PRs of the local branches: what needs them waits for prs_loaded."""
+        self.prs_loads += 1
+        self.prs_loaded.clear()
+        try:
+            yield
+        finally:
+            self.prs_loads -= 1
+            if not self.prs_loads:
+                self.prs_loaded.set()
+
     def _changed(self) -> None:
         org = list(self.org.items) if self.org else []
         prs = {"mine": list(self.mine), "reviews": list(self.reviews), "org": org}  # PR tab -> its PRs
@@ -86,12 +108,14 @@ class Workbench:
         worker = ops.fetch_repo if fetch else ops.scan_repo
         # Independent sources: none of them should hold the others up.
         early = asyncio.gather(self._load_pack(), self._load_mine(), self._load_reviews(quiet=True))
-        try:
-            scanned = await self.batch("Fetching" if fetch else "Scanning", lambda p: worker(self.cfg, p), reset=True)
-        except BaseException:
-            early.cancel()
-            raise
-        await (asyncio.gather(early, self._load_prs()) if scanned else early)
+        label = "Fetching" if fetch else "Scanning"
+        with self._loading_prs():
+            try:
+                scanned = await self.batch(label, lambda p: worker(self.cfg, p), reset=True)
+            except BaseException:
+                early.cancel()
+                raise
+            await (asyncio.gather(early, self._load_prs()) if scanned else early)
 
     async def batch(
         self,
@@ -152,13 +176,23 @@ class Workbench:
             return True
 
     async def _load_prs(self) -> None:
-        data = await github.fetch_prs(self.states.values())
+        """The PRs of the local branches. Not a job: the repos can be worked on while GitHub answers."""
+        try:
+            with self._loading_prs():
+                await self._find_prs()
+        finally:
+            if not self.depth:  # a job of its own tells when it is over
+                self.on_progress("", 0, 0)
+
+    async def _find_prs(self) -> None:
+        data = await github.fetch_prs(self.states.values(), on_step=partial(self._step, "Asking GitHub about PRs"))
+        self.prs_error = data.error
         if data.error:
             self.notify(f"PR status unavailable: {data.error}", "warning")
         if data.prs or data.canonical or not data.error:
             self.prs = data
             github.attach(self.states.values(), data)
-            await self._relink()  # canonical names can change which pack mod a repo matches
+            await self._relink([])  # canonical names can change which pack mod a repo matches
             self._changed()
 
     async def _load_mine(self) -> None:
@@ -240,14 +274,24 @@ class Workbench:
             await self._load_pack()
 
     async def _relink(self, paths: list[Path] | None = None) -> None:
-        """Copy pack versions onto the repos, and recount release-branch commits for the given ones."""
+        """Copy pack versions onto the repos, and count commits against them for the given ones (None: for all),
+        and for those whose versions changed."""
         if not self.pack_info:
             return
+        before = {k: (st.daily, st.compared) for k, st in self.states.items()}
         pack.link_local(self.pack_info.entries, self.states.values())
-        keys = self.states if paths is None else [str(p) for p in paths]
-        states = [self.states[k] for k in keys if k in self.states]
+        given = set(self.states) if paths is None else {str(p) for p in paths}
+        states = [st for k, st in self.states.items() if k in given or (st.daily, st.compared) != before[k]]
         branch = pack.release_branch(self.pack_info.compared_name)
-        await ops.pack_progress(states, branch, self.cfg.concurrency)
+        done = 0
+
+        def on_done(_: object) -> None:
+            nonlocal done
+            done += 1
+            if len(states) > 1:
+                self._step("Counting commits since the pack", done, len(states))
+
+        await ops.pack_progress(states, branch, self.cfg.concurrency, on_done)
 
     # --- actions -------------------------------------------------------------
 
@@ -272,11 +316,23 @@ class Workbench:
     async def find_cleanup(self, states: list[RepoState]) -> tuple[list[tuple[RepoState, Branch]], list]:
         """Merged branches safe to delete, and the merged ones kept for their local commits."""
         async with self.job():
-            return await ops.cleanup_candidates(states, parked=True)
+            await self.prs_loaded.wait()
+            states = [self.states[str(st.path)] for st in states if str(st.path) in self.states]  # as scanned last
+            step = partial(self._step, "Checking merged branches")
+            return await ops.cleanup_candidates(states, True, self.cfg.concurrency, step)
+
+    async def find_to_main(self) -> dict[Path, RepoState]:
+        """Repos parked on a merged branch that can go back to main."""
+        async with self.job():
+            await self.prs_loaded.wait()
+            return {st.path: st for st in ops.to_main_candidates(self.states.values())}
 
     async def cleanup(self, safe: list[tuple[RepoState, Branch]], parked: dict[Path, RepoState], switch: bool) -> None:
         """Delete merged branches; with switch, the parked repos go back to main first so theirs can go too."""
         async with self.job():
+            if self.busy:
+                self.notify(f"{self.busy} is still running", "warning")
+                return
             if parked and switch:
                 await self.batch("Switching", lambda p: ops.to_main(self.cfg, parked[p]), list(parked))
             # Whatever is still checked out (unticked, or the switch failed) stays.

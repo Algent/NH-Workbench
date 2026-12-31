@@ -48,7 +48,7 @@ def test_prs_rejects_bad_options(sandbox):
 def test_pack_compares_with_the_build_asked_for(sandbox, monkeypatch):
     from pack_samples import compared_pack
 
-    async def no_prs(states):
+    async def no_prs(states, **_):
         return github.PrData()
 
     monkeypatch.setattr(github, "fetch_prs", no_prs)

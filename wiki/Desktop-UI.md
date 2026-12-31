@@ -37,7 +37,8 @@ Right-clicking a header picks the build the
 - **Menu of a line**: `Enter`, double click or right click. On a repo: fetch, pull, switch to main, delete
   merged branches, protect branches, open in IntelliJ, on GitHub, in the file manager or a terminal, set the main
   branch or group, hide the repo. On a pack mod or a PR: clone, check out, open.
-- **Cleanup** and **To main** list what they will do and ask first; `No` is the default.
+- **Cleanup** and **To main** list what they will do and ask first; `No` is the default. They need the PRs of the
+  local branches: while the status bar says it is asking GitHub about them, both wait for the answer.
 - Tools tab: `Enter` on a tool runs it. spark profiles open in a window of their own, with an overview, call
   tree, tables and the text report ([spark profiles](Spark-Profiles#in-the-apps)).
   The [source mirror](Source-Mirror#in-the-apps) opens a window too, with its own progress bar.

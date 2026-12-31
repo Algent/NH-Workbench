@@ -1,9 +1,10 @@
+import asyncio
 import hashlib
 from pathlib import Path
 
 from nh_workbench import git, github, ops, pack, render
 from nh_workbench.config import RepoConfig
-from nh_workbench.models import Branch, PrInfo, RepoState
+from nh_workbench.models import Branch, PrInfo, Remote, RepoState
 
 
 def repo(name: str = "Backhand", **remotes: str) -> RepoState:
@@ -655,3 +656,30 @@ async def test_org_repos_and_pr_head_use_the_protocol(monkeypatch):
     assert error is None and repos == [github.OrgRepo("o/a"), github.OrgRepo("o/old", archived=True)]
     head, _ = await github.pr_head("o/a", 3, "ssh")
     assert head.url == "git@github.com:u/a.git" and head.owner == "u"
+
+
+async def test_pr_requests_are_limited_and_reported(monkeypatch):
+    states = [RepoState(path=Path(f"r{i}"), name=f"r{i}") for i in range(70)]
+    for st in states:
+        st.remotes["origin"] = Remote("origin", "", "o", st.name)
+    monkeypatch.setattr(github, "_CHUNK", 1)
+    running, most, steps, asked = 0, 0, [], 0
+
+    async def answer(query, attempts=2):
+        nonlocal running, most, asked
+        asked += 1
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.001)
+        running -= 1
+        return reply
+
+    monkeypatch.setattr(github, "_graphql", answer)
+    reply = ({}, None)
+    data = await github.fetch_prs(states, on_step=lambda *step: steps.append(step))
+    assert data.error is None and asked == 70 and most == github._AT_ONCE
+    assert steps == [(i, 70) for i in range(71)]
+
+    asked, reply = 0, (None, "timed out")  # out of reach: the requests left are not sent
+    data = await github.fetch_prs(states)
+    assert "timed out" in data.error and "67 more" in data.error and asked < 2 * github._AT_ONCE

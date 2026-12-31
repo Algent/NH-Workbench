@@ -308,27 +308,33 @@ class RichModel(QAbstractTableModel):
                 added.append(obj)
         if self.rows:  # one signal for all: the views sort and filter the rows again
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(self.columns) - 1))
-        if added:
-            self.beginInsertRows(QModelIndex(), len(self.rows), len(self.rows) + len(added) - 1)
-            self.rows += added
-            self._cells += [self._render(obj) for obj in added]
-            self.endInsertRows()
+        self._append(added)
 
     def set_headers(self, labels: dict[str, str]) -> None:
         self.headers = [labels.get(c, c) for c in self.columns]
         self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self.columns) - 1)
 
-    def update_row(self, obj) -> None:
-        key = self.key(obj)
-        for i, old in enumerate(self.rows):
-            if self.key(old) == key:
+    def update_rows(self, objs: list) -> None:
+        """Change or add these rows and leave the others: one signal, so one repaint, for all of them."""
+        at = {self.key(obj): i for i, obj in enumerate(self.rows)}
+        changed, added = [], []
+        for obj in objs:
+            i = at.get(self.key(obj))
+            if i is None:
+                added.append(obj)
+            else:
                 self.rows[i], self._cells[i] = obj, self._render(obj)
-                self.dataChanged.emit(self.index(i, 0), self.index(i, len(self.columns) - 1))
-                return
-        self.beginInsertRows(QModelIndex(), len(self.rows), len(self.rows))
-        self.rows.append(obj)
-        self._cells.append(self._render(obj))
-        self.endInsertRows()
+                changed.append(i)
+        if changed:
+            self.dataChanged.emit(self.index(min(changed), 0), self.index(max(changed), len(self.columns) - 1))
+        self._append(added)
+
+    def _append(self, added: list) -> None:
+        if added:
+            self.beginInsertRows(QModelIndex(), len(self.rows), len(self.rows) + len(added) - 1)
+            self.rows += added
+            self._cells += [self._render(obj) for obj in added]
+            self.endInsertRows()
 
     def rowCount(self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()) -> int:  # noqa: B008
         return 0 if parent.isValid() else len(self.rows)
@@ -392,9 +398,10 @@ class RepoModel(RichModel):
         if self.rows:
             self.dataChanged.emit(self.index(0, RESULT), self.index(len(self.rows) - 1, RESULT))
 
-    def update_row(self, st: RepoState) -> None:
-        self.pending.pop(st.path, None)
-        super().update_row(st)
+    def update_rows(self, objs: list) -> None:
+        for st in objs:
+            self.pending.pop(st.path, None)
+        super().update_rows(objs)
 
 
 class PackModel(RichModel):
@@ -841,6 +848,13 @@ class MainWindow(QMainWindow):
     def _build(self) -> None:
         self.running = ""  # label of the batch in progress
         self.progress_text = ""  # what the progress put in the status bar, replaced when it ends
+        self.progress_done = 0
+        # Repos scanned since they were last shown: hundreds come in within seconds, and each repaint takes a while.
+        self.arrived: dict[Path, RepoState] = {}
+        self.flush_timer = QTimer(self)
+        self.flush_timer.setSingleShot(True)
+        self.flush_timer.setInterval(100)
+        self.flush_timer.timeout.connect(self._flush)
         self.last_loaded = 0.0  # time.monotonic() of the last rescan, for auto-refresh
         bar = QToolBar("Actions")
         bar.setMovable(False)
@@ -1048,12 +1062,23 @@ class MainWindow(QMainWindow):
     # --- results coming in
 
     def _repo_loaded(self, st: RepoState) -> None:
-        self.model.update_row(st)
-        self._count_tabs()
-        if self._selected() and self._selected().path == st.path:
-            self._update_detail()
+        self.arrived[st.path] = st
+        if not self.flush_timer.isActive():
+            self.flush_timer.start()
+
+    def _flush(self) -> None:
+        """Show the repos and the progress that came in since the last time."""
+        self.flush_timer.stop()
+        arrived, self.arrived = self.arrived, {}
+        if arrived:
+            self.model.update_rows(list(arrived.values()))
+            self._count_tabs()
+            if self._selected() and self._selected().path in arrived:
+                self._update_detail()
+        self.progress.setValue(self.progress_done)
 
     def _all_loaded(self, states: list[RepoState], entries: list[PackEntry], prs: dict[str, list[ReviewItem]]) -> None:
+        self._flush()
         loaded = [(self.repos, states), (self.pack, entries)]
         for key in PR_VIEWS:
             self.tables[key].source.states = states
@@ -1081,6 +1106,7 @@ class MainWindow(QMainWindow):
 
     def _progress(self, label: str, done: int, total: int) -> None:
         if not label:
+            self._flush()
             self._busy(False)
             self.model.unmark()
             self.progress.hide()
@@ -1089,6 +1115,11 @@ class MainWindow(QMainWindow):
             self.progress_text = ""
             if self._view() == "tools":  # what a tool would act on may have changed
                 self._update_detail()
+            return
+        self.progress_done = done
+        if done and self.progress_text == f"{label}..." and self.progress.maximum() == total:
+            if not self.flush_timer.isActive():
+                self.flush_timer.start()
             return
         self.progress.setMaximum(total)
         self.progress.setValue(done)
@@ -1583,7 +1614,7 @@ class MainWindow(QMainWindow):
 
     def _confirm_cleanup(self, safe: list, unpushed: list) -> None:
         if not safe:
-            self._notify(views.no_cleanup_note(unpushed))
+            self._notify(views.no_cleanup_note(unpushed, self.wb.prs_error), bool(self.wb.prs_error))
             return
         parked = {st.path: st for st, br in safe if br.name == st.head}  # checked out: needs a switch to main
         option = f"Switch {len(parked)} repos to main first (unticked: keep their branch)" if parked else ""
@@ -1603,9 +1634,12 @@ class MainWindow(QMainWindow):
             self.run(self.wb.cleanup(safe, parked, switch))
 
     def _to_main_all(self) -> None:
-        candidates = {st.path: st for st in ops.to_main_candidates(self.model.rows)}
+        if self._start("Looking for parked repos", []) is not None:
+            self._then(self.wb.find_to_main(), self._confirm_to_main)
+
+    def _confirm_to_main(self, candidates: dict[Path, RepoState]) -> None:
         if not candidates:
-            self._notify("No repo is parked on a merged branch with a clean working tree")
+            self._notify(views.no_to_main_note(self.wb.prs_error), bool(self.wb.prs_error))
             return
         body = rich_html(views.to_main_body(candidates.values()), self.theme, 120, self.cfg.font_size)
         if not ConfirmDialog(self, f"Switch {len(candidates)} repos back to main?", body).exec():

@@ -550,9 +550,18 @@ async def update_tool(cfg: Config, st: RepoState | None) -> tuple[RepoState | No
     return new, f"Updated{latest}. Restart the tool to use it.", True
 
 
-def no_cleanup_note(unpushed: list) -> str:
+def _unsure(error: str | None) -> str:
+    """What to add to "nothing found" when GitHub did not tell which branches are merged."""
+    return f". There may be some: {error}" if error else ""
+
+
+def no_cleanup_note(unpushed: list, error: str | None = None) -> str:
     kept = f" ({len(unpushed)} merged ones kept: local commits not in their PR)" if unpushed else ""
-    return f"No merged branches to clean up{kept}"
+    return f"No merged branches to clean up{kept}{_unsure(error)}"
+
+
+def no_to_main_note(error: str | None = None) -> str:
+    return f"No repo is parked on a merged branch with a clean working tree{_unsure(error)}"
 
 
 def cleanup_body(safe: list[tuple[RepoState, Branch]], parked: dict[Path, RepoState]) -> Text:

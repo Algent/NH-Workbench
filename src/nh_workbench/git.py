@@ -137,11 +137,13 @@ async def read_state(
     path: Path, tracked_override: str | None = None, slug_branches: dict[str, str] | None = None
 ) -> RepoState:
     st = RepoState(path=path, name=path.name)
+    # Most repos have no other working tree: not asking saves a process each.
+    linked = (path / ".git").is_file() or (path / ".git" / "worktrees").is_dir()
     status, refs, urls, trees = await asyncio.gather(
         git(path, "status", "--porcelain=v2", "--branch", "--show-stash"),
         git(path, "for-each-ref", f"--format={_REF_FORMAT}", "refs/heads", "refs/remotes/origin/HEAD", _RELEASE_REFS),
         git(path, "config", "--get-regexp", r"^remote\..*\.url$"),
-        git(path, "worktree", "list", "--porcelain"),
+        git(path, "worktree", "list", "--porcelain") if linked else asyncio.sleep(0, None),
     )
     if not status.ok or not refs.ok:
         st.error = (status if not status.ok else refs).message
@@ -149,7 +151,7 @@ async def read_state(
 
     parse_status(status.out, st)
     st.branches, origin_head, st.release_branches = parse_refs(refs.out)
-    if trees.ok:
+    if trees and trees.ok:
         st.worktrees, st.worktree_of = parse_worktrees(trees.out, path)
     for line in urls.out.splitlines():
         key, _, url = line.partition(" ")

@@ -65,6 +65,7 @@ from .views import (
     mirror_agents_for,
     mirror_folder_problem,
     no_cleanup_note,
+    no_to_main_note,
     org_detail,
     org_mark,
     org_shown,
@@ -369,6 +370,7 @@ class RepoApp(App[None]):
         self.headers: dict[str, list[tuple[str, str]]] = {}  # table -> its (column, header) with the version columns
         self.kept_key: str | None = None  # the selected line of a table whose columns were just rebuilt
         # The batch in progress, for the strip above the footer and the marks in the Result column.
+        self.looking = False  # for merged branches or parked repos, to list them in a dialog
         self.progress_label = ""
         self.progress_count = (0, 0)  # done, total
         self.progress_started = 0.0
@@ -1392,12 +1394,25 @@ class RepoApp(App[None]):
         if not self._modal():
             await self._cleanup(list(self.states.values()))
 
+    async def _look[T](self, search: Callable[[], Awaitable[T]]) -> T | None:
+        """Search what a dialog will list. None when a batch or another search is running, which it tells."""
+        if self.busy or self.looking:
+            self.notify(f"{self.busy or 'The search'} is still running", severity="warning")
+            return None
+        self.looking = True
+        try:
+            return await search()
+        finally:
+            self.looking = False
+
     async def _cleanup(self, states: list[RepoState]) -> None:
-        if self.busy:
+        found = await self._look(lambda: self.wb.find_cleanup(states))
+        if found is None:
             return
-        safe, unpushed = await self.wb.find_cleanup(states)
+        safe, unpushed = found
         if not safe:
-            self.notify(no_cleanup_note(unpushed))
+            error = self.wb.prs_error
+            self.notify(no_cleanup_note(unpushed, error), severity="warning" if error else "information")
             return
         parked = {st.path: st for st, br in safe if br.name == st.head}  # checked out: needs a switch to main
         body = cleanup_body(safe, parked)
@@ -1415,11 +1430,14 @@ class RepoApp(App[None]):
 
     @work(group="dialog")
     async def action_to_main(self) -> None:
-        if self._modal() or self.busy:
+        if self._modal():
             return
-        candidates = {st.path: st for st in ops.to_main_candidates(self.states.values())}
+        candidates = await self._look(self.wb.find_to_main)
+        if candidates is None:
+            return
         if not candidates:
-            self.notify("No repo is parked on a merged branch with a clean working tree")
+            error = self.wb.prs_error
+            self.notify(no_to_main_note(error), severity="warning" if error else "information")
             return
         body = to_main_body(candidates.values())
         if not await self.push_screen_wait(ConfirmScreen(f"Switch {len(candidates)} repos back to main?", body)):
