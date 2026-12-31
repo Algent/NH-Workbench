@@ -1,7 +1,7 @@
 import asyncio
 
-from nh_workbench import github, ops, pack, views
-from nh_workbench.models import PackEntry, PackInfo, PrInfo
+from nh_workbench import git, github, ops, pack, views
+from nh_workbench.models import CloneJob, PackEntry, PackInfo, PrInfo, RepoState
 from nh_workbench.workbench import Workbench
 
 
@@ -16,7 +16,8 @@ def make(sandbox, monkeypatch, answer: asyncio.Event, entries=()):
         on_step(0, 1)
         await answer.wait()
         on_step(1, 1)
-        return github.PrData(prs={("repo", "done"): PrInfo(1, "MERGED", False, None, None, tip, "", "")})
+        merged = PrInfo(1, "MERGED", False, None, None, tip, "", "")
+        return github.PrData(prs={("repo", "done"): merged, ("repo", "too"): merged})
 
     async def nothing(*_):
         return [], None
@@ -106,3 +107,143 @@ def test_notes_say_when_github_did_not_answer():
     assert views.no_cleanup_note([]) == "No merged branches to clean up"
     assert "There may be some: gh CLI not found" in views.no_cleanup_note([], "gh CLI not found")
     assert "There may be some: gh CLI not found" in views.no_to_main_note("gh CLI not found")
+
+
+async def test_stop_lets_git_finish_and_starts_no_other_repo(sandbox, monkeypatch):
+    wb, steps, notes = make(sandbox, monkeypatch, asyncio.Event())
+    sandbox.cfg.concurrency = 1
+    paths = [sandbox.root / name for name in ("one", "two", "three")]
+    started, finished = [], []
+    go = asyncio.Event()
+
+    async def worker(path):
+        started.append(path.name)
+        await go.wait()
+        finished.append(path.name)
+        return RepoState(path=path, name=path.name)
+
+    assert not wb.stop()  # nothing to stop
+    batch = asyncio.create_task(wb.batch("Fetching", worker, paths))
+    await until(lambda: started)
+    assert wb.stop()
+    await asyncio.sleep(0.05)
+    assert not batch.done()  # not killed halfway
+    go.set()
+    assert not await batch
+    assert started == finished == ["one"] and notes == ["Fetching stopped: 1 of 3 repos done"]
+    assert steps[-1] == ("", 0, 0) and not wb.busy and not wb.waiting
+    assert await wb.batch("Fetching", worker, paths) and len(finished) == 4  # the next one runs in full
+
+
+async def test_stop_drops_the_pr_lookup_and_the_cleanup_waiting_for_it(sandbox, monkeypatch):
+    wb, steps, notes = make(sandbox, monkeypatch, asyncio.Event())
+    load = asyncio.create_task(wb.load())
+    await until(lambda: ("Asking GitHub about PRs", 0, 1) in steps)
+    cleanup = asyncio.create_task(wb.find_cleanup(list(wb.states.values())))
+    await asyncio.sleep(0.05)
+    assert wb.stop()
+    assert await asyncio.wait_for(cleanup, 5) is None
+    await asyncio.wait_for(load, 5)
+    assert set(notes) == {"Stopped asking GitHub about PRs", "Stopped looking for merged branches"}
+    assert steps[-1] == ("", 0, 0) and not wb.cuttable and wb.prs_loaded.is_set()
+    safe, _ = await wb.find_cleanup(list(wb.states.values()))
+    assert safe == [] and "lookup was stopped" in views.no_cleanup_note([], wb.prs_error)
+
+
+async def parked(sandbox, monkeypatch):
+    """A Workbench with the checked-out branch "done" and another one, "too", both merged."""
+    answer = asyncio.Event()
+    answer.set()
+    wb, _, notes = make(sandbox, monkeypatch, answer)
+    sandbox.git(sandbox.work, "branch", "too", "master")
+    await wb.load()
+    st = wb.states[str(sandbox.work)]
+    return wb, notes, st, [(st, st.branch("too")), (st, st.branch("done"))]
+
+
+async def test_stop_between_two_deletions(sandbox, monkeypatch):
+    wb, notes, st, safe = await parked(sandbox, monkeypatch)
+    sandbox.git(sandbox.work, "checkout", "-q", "master")
+    wb.states[str(st.path)] = st = await ops.scan_repo(sandbox.cfg, st.path)
+    delete = git.delete_branch
+
+    async def stop_after(*args):
+        wb.stop()
+        return await delete(*args)
+
+    monkeypatch.setattr(git, "delete_branch", stop_after)
+    await wb.cleanup(safe, {}, False)
+    assert notes[-1].startswith("Stopped. Deleted 1 branches")
+    assert sorted(b.name for b in wb.states[str(st.path)].branches) == ["done", "master"]  # scanned again all the same
+
+
+async def test_stop_while_switching_deletes_nothing(sandbox, monkeypatch):
+    wb, notes, st, safe = await parked(sandbox, monkeypatch)
+    to_main = ops.to_main
+
+    async def stop_after(*args):
+        wb.stop()
+        return await to_main(*args)
+
+    monkeypatch.setattr(ops, "to_main", stop_after)
+    await wb.cleanup(safe, {st.path: st}, True)
+    assert notes[-1] == "Switching stopped: 1 of 1 repos done"
+    assert sorted(b.name for b in wb.states[str(st.path)].branches) == ["done", "master", "too"]
+
+
+async def test_stopped_clones_leave_no_half_a_repo(sandbox, monkeypatch, tmp_path):
+    wb, _, notes = make(sandbox, monkeypatch, asyncio.Event())
+    jobs = [CloneJob("o/fast", str(sandbox.origin), tmp_path / "fast"), CloneJob("o/slow", "slow", tmp_path / "slow")]
+    run = git.run
+
+    async def slow(*args, **kwargs):
+        if "slow" not in args:
+            return await run(*args, **kwargs)
+        (tmp_path / "slow" / ".git").mkdir(parents=True)
+        (tmp_path / "slow" / ".git" / "pack").write_text("half")
+        (tmp_path / "slow" / ".git" / "pack").chmod(0o444)
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(git, "run", slow)
+    cloning = asyncio.create_task(wb.clone_many(jobs))
+    await until(lambda: (tmp_path / "slow" / ".git" / "pack").exists())
+    await until(lambda: (tmp_path / "fast" / ".git" / "HEAD").exists())
+    await asyncio.sleep(0.5)
+    wb.stop()
+    await asyncio.wait_for(cloning, 10)
+    assert notes == ["Stopped: cloned 1 of 2 repos"] and list(wb.states) == [str(tmp_path / "fast")]
+    assert not (tmp_path / "slow").exists()
+
+    mine = tmp_path / "slow"  # a folder that was there before is not git's to remove
+    mine.mkdir()
+    monkeypatch.setattr(git, "run", lambda *a, **k: asyncio.sleep(60))
+    task = asyncio.create_task(git.clone("slow", mine))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.wait({task})
+    assert mine.is_dir()
+
+
+async def test_missing_gh_is_told_once(sandbox, monkeypatch):
+    wb, _, notes = make(sandbox, monkeypatch, asyncio.Event())
+
+    async def none(*_, **__):
+        return github.PrData(error=github.NO_GH)
+
+    async def nothing(*_):
+        return [], github.NO_GH
+
+    monkeypatch.setattr(github, "fetch_prs", none)
+    monkeypatch.setattr(github, "fetch_mine", nothing)
+    monkeypatch.setattr(github, "fetch_reviews", nothing)
+    await wb.load()
+    await wb.load()
+    assert len(notes) == 1 and "not installed" in notes[0] and "Check the setup" in notes[0]
+    assert wb.gh_problem == github.NO_GH
+
+    async def works(*_):
+        return [], None
+
+    monkeypatch.setattr(github, "fetch_mine", works)  # fixed since: the tabs stop saying so
+    await wb._load_mine()
+    assert wb.gh_problem == ""

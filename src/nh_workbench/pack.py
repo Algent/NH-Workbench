@@ -190,7 +190,7 @@ def link_local(entries: Iterable[PackEntry], states: Iterable[RepoState]) -> Non
     states = list(states)
     by_key: dict[str, RepoState] = {}
     for st in states:
-        st.daily = st.release = st.compared = ""
+        st.daily = st.release = st.compared = st.pack_repo = ""
         renamed = f"github.com/{st.canonical}".lower() if st.canonical else None
         for key in (git.remote_key(st.origin.url) if st.origin else None, renamed):
             if key:
@@ -206,6 +206,7 @@ def link_local(entries: Iterable[PackEntry], states: Iterable[RepoState]) -> Non
         if entry.local:
             st = entry.local
             st.daily, st.release, st.compared = entry.version, entry.release_version, entry.compared
+            st.pack_repo = entry.repo or ""
 
 
 def _drop_old_cache(cache: Path) -> None:

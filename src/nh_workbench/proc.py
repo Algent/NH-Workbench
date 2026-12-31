@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 # Never block on a credential prompt, never take optional index locks (keeps out of the IDE's way).
 _ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_OPTIONAL_LOCKS": "0"}
+TIMED_OUT = 124  # the code of a process that run() killed for taking too long
 _FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
@@ -57,7 +58,7 @@ async def run(*args: str, cwd: Path | None = None, stdin: str | None = None, tim
         await _kill_tree(proc)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(proc.wait(), 5)
-        return Result(124, "", f"timed out after {timeout:.0f}s")
+        return Result(TIMED_OUT, "", f"timed out after {timeout:.0f}s")
     except asyncio.CancelledError:
         # The caller gave up (a UI closing mid-fetch): stop the process instead of leaving it running, and wait
         # for it so its pipes close now rather than after the event loop is gone. Not for ever, should something

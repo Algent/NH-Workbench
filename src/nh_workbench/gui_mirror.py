@@ -70,6 +70,9 @@ class MirrorWindow(QDialog):
         self.sync = QPushButton("Sync")
         self.sync.setDefault(True)
         self.sync.clicked.connect(self.start)
+        self.stop = QPushButton("Stop")
+        self.stop.setToolTip("Finish the repos in progress and leave the rest for the next sync")
+        self.stop.clicked.connect(self._stop)
         self.agents = QPushButton("Let AI agents read it...")
         self.agents.setToolTip(views.MIRROR_AGENTS_INFO)
         self.agents.clicked.connect(self._setup_agents)
@@ -77,6 +80,7 @@ class MirrorWindow(QDialog):
         close.clicked.connect(self.close)
         buttons = QHBoxLayout()
         buttons.addWidget(self.sync)
+        buttons.addWidget(self.stop)
         buttons.addWidget(self.agents)
         buttons.addStretch(1)
         buttons.addWidget(close)
@@ -91,6 +95,7 @@ class MirrorWindow(QDialog):
         layout.addWidget(self.bar)
         layout.addWidget(self.log, 1)
         layout.addLayout(buttons)
+        self.stop.setEnabled(False)
         self._show_folder()
 
     @property
@@ -163,7 +168,18 @@ class MirrorWindow(QDialog):
         for widget in (self.sync, self.change, *self.options):
             widget.setEnabled(not running)
         self.bar.setVisible(running)
+        self.stop.setEnabled(running)
+        self.stop.setText("Stop")
         self._show_folder()
+
+    def _stop(self) -> None:
+        self.stop.setEnabled(False)
+        self.stop.setText("Stopping...")
+
+        async def stop() -> bool:
+            return self.owner.wb.stop_mirror()
+
+        self.owner.run(stop())
 
     def _step(self, label: str, done: int, total: int) -> None:
         self.step.setText(f"{label}..." + (f"  {done}/{total}" if total else ""))

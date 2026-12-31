@@ -59,6 +59,7 @@ from .views import (
     compare_choices,
     compare_now,
     compare_value,
+    gh_problem_text,
     local_branch,
     mine_detail,
     mirror_agent_actions,
@@ -76,12 +77,15 @@ from .views import (
     repo_cells,
     repo_detail,
     repo_for,
+    repo_page,
     review_detail,
+    setup_report,
     suggest_mirror_root,
     to_main_body,
     tool_behind,
     tool_entry,
     tool_status,
+    web_page,
 )
 from .workbench import Workbench
 
@@ -213,8 +217,9 @@ class MenuScreen(ModalScreen[str | None]):
 
 
 class RepoMenu(MenuScreen):
-    def __init__(self, st: RepoState, ide_off: bool = False) -> None:
-        super().__init__(Text.assemble((st.name, "bold"), "  ", render.branch_text(st)), repo_actions(st, ide_off))
+    def __init__(self, st: RepoState, ide_off: bool = False, org: str = "") -> None:
+        title = Text.assemble((st.name, "bold"), "  ", render.branch_text(st))
+        super().__init__(title, repo_actions(st, ide_off, org))
         self._st = st
 
 
@@ -339,6 +344,7 @@ class RepoApp(App[None]):
         Binding("t", "toggle_team", "Team reviews", id="toggle_team"),
         Binding("t", "toggle_drafts", "Drafts", id="toggle_drafts"),
         Binding("v", "pr_filters", "Show only", id="pr_filters"),
+        Binding("k", "stop", "Stop", id="stop"),
         Binding("x", "extras", "Settings", id="extras"),
         Binding("C", "open_folder('config')", "Config dir", show=False, id="open_config"),
         Binding("L", "open_folder('logs')", "Logs dir", show=False, id="open_logs"),
@@ -567,6 +573,7 @@ class RepoApp(App[None]):
                 self.progress_label, self.progress_started, self.last_done = label, time.monotonic(), ""
                 strip.display = True
                 self.ticker.resume()
+                self.refresh_bindings()  # Stop is there while something runs
             self.progress_count = (done, total)
             self.query_one("#progress-label", Static).update(Text(label, "bold"))
             self.query_one(ProgressBar).update(total=max(total, 1), progress=done)
@@ -577,6 +584,7 @@ class RepoApp(App[None]):
             self.progress_label = ""
             self._mark_rows()
             self._refresh()
+            self.refresh_bindings()
 
     def _tick(self) -> None:
         self.spin += 1
@@ -591,6 +599,8 @@ class RepoApp(App[None]):
             rest.append(f"~{duration(elapsed / done * (total - done))} left")
         if self.last_done:
             rest.append(self.last_done)
+        if self.wb.stopping.is_set() or (self.wb.mirroring and self.wb.stopping_mirror.is_set()):
+            rest.append("stopping once the repos in progress are done")
         info = Text.assemble((f"{done}/{total}", "bold"), ("  ·  " + "  ·  ".join(rest), "dim"))
         self.query_one("#progress-info", Static).update(info)
 
@@ -770,6 +780,8 @@ class RepoApp(App[None]):
             detail.update(pack_detail(entry, self.pack_info, k))
         elif st:
             detail.update(repo_detail(st, self.pack_info))
+        elif self.view in PR_VIEWS and self.wb.gh_problem:
+            detail.update(Text(gh_problem_text(self.wb.gh_problem), "yellow"))
         else:
             detail.update(Text("nothing selected", "dim"))
 
@@ -803,7 +815,7 @@ class RepoApp(App[None]):
 
     @work(group="dialog")
     async def _repo_menu(self, st: RepoState) -> None:
-        choice = await self.push_screen_wait(RepoMenu(st, self.cfg.ide_off))
+        choice = await self.push_screen_wait(RepoMenu(st, self.cfg.ide_off, self.cfg.org))
         one = [st.path]
         if choice == "fetch":
             await self.wb.batch("Fetching", lambda p: ops.fetch_repo(self.cfg, p), one)
@@ -817,6 +829,8 @@ class RepoApp(App[None]):
             self._open_ide(st)
         elif choice == "web":
             self._open_web(st, None)
+        elif choice == "repo_page":
+            self.open_url(repo_page(st))
         elif choice == "folder":
             proc.open_path(st.path)
         elif choice == "terminal":
@@ -883,6 +897,8 @@ class RepoApp(App[None]):
         """Keep the footer to what works in the current view."""
         if action in ("extras", "cycle_view") and len(self.screen_stack) > 1:
             return False  # a tool screen is open
+        if action == "stop":
+            return bool(self.progress_label) and not self._modal()
         selected = action not in CHECKOUT_ACTIONS or self._selected_repo() is not None  # looked up only when needed
         return action_shown(action, self.view, self.cfg.ide_off, selected)
 
@@ -928,6 +944,25 @@ class RepoApp(App[None]):
             await self._purge_jars()
         elif key == "skill":
             await self.install_skill_menu()
+        elif key == "setup":
+            await self._check_setup()
+
+    async def _check_setup(self) -> None:
+        while True:
+            self.notify("Checking git, the GitHub CLI and SSH...", timeout=3)
+            checks = await self.wb.check_setup()
+            if checks is None:  # stopped
+                return
+            https = "clones use HTTPS already" if self.cfg.clone_protocol == "https" else None
+            actions = [
+                ("r", "again", "Check again", None),
+                ("s", "https", "Clone over HTTPS instead of SSH", https),
+            ]
+            choice = await self.push_screen_wait(MenuScreen(Text("Setup", "bold"), actions, setup_report(checks)))
+            if choice == "https":
+                self._save_setting(("clone_protocol",), "https", rescan=False)
+            elif choice != "again":
+                return
 
     async def _mirror_menu(self) -> None:
         if self.cfg.mirror_root is None and not await self._ask_mirror_root():
@@ -1022,6 +1057,10 @@ class RepoApp(App[None]):
         box.value = ""
         box.display = False
         self._table().focus()
+
+    def action_stop(self) -> None:
+        self.wb.stop_mirror()
+        self.wb.stop()
 
     def action_rescan(self) -> None:
         self.load_everything()
@@ -1382,8 +1421,7 @@ class RepoApp(App[None]):
     def _open_web(self, st: RepoState | None, entry: PackEntry | None) -> None:
         url = None
         if st:
-            pr = st.current.pr if st.current else None
-            url = pr.url if pr else (f"https://github.com/{st.slug}" if st.slug else None)
+            url = web_page(st, self.cfg.org)[1]
         elif entry:
             url = entry.web_url
         if url:

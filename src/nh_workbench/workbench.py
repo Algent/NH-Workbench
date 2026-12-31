@@ -6,20 +6,26 @@ called from that loop, so the desktop UI brings them over to the Qt thread.
 
 import asyncio
 import contextlib
+import contextvars
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from functools import partial
 from pathlib import Path
 
 from sparknh_reader import skill_install as skill
 
-from . import config, github, mirror, ops, pack, render, spark_update, views
+from . import config, github, mirror, ops, pack, render, setup_check, spark_update, views
 from .config import Config
 from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
 
 FAILURES_SHOWN = 5  # failures told one by one before the summary
 # notify's severity, as Textual names it: "information", "warning" or "error".
 Notify = Callable[[str, str], None]
+_in_job = contextvars.ContextVar("in_job", default=False)  # this task is inside a step of a job
+
+
+class Stopped(Exception):
+    """The user stopped the job. Its text says how far it got."""
 
 
 class Workbench:
@@ -41,6 +47,7 @@ class Workbench:
         self.states: dict[str, RepoState] = {}
         self.prs = github.PrData()
         self.prs_error: str | None = None  # why GitHub did not tell the PRs of some branches, last time
+        self.gh_problem = ""  # gh is missing or logged out: no PRs until that is fixed
         self.prs_loads = 0  # loads that will bring the PRs of the local branches
         self.prs_loaded = asyncio.Event()  # none of them is still to come
         self.prs_loaded.set()
@@ -55,6 +62,9 @@ class Workbench:
         self.waiting: set[str] = set()  # repos (paths) the batch has yet to start on
         self.working: set[str] = set()  # repos it is on now
         self.unlinked = False  # pack data came in during a batch: link it to every repo when the batch ends
+        self.stopping = asyncio.Event()  # stop() was called: the job in progress starts nothing more
+        self.cuttable: set[asyncio.Future] = set()  # work that stop() can cancel halfway
+        self.stopping_mirror = asyncio.Event()
         self.tool: RepoState | None = None  # the tool's own checkout, once fetched at start
         self.tool_updated = False
         self.reader: spark_update.ReaderState | None = None  # the spark tool against PyPI, once checked at start
@@ -67,14 +77,56 @@ class Workbench:
     @contextlib.asynccontextmanager
     async def job(self):
         """A step of what a UI started. The UI hears that the job is over once, when its outermost step ends:
-        a cleanup's switch and scan must not hand the toolbar back halfway."""
+        a cleanup's switch and scan must not hand the toolbar back halfway. A stop ends all its steps."""
+        inner = _in_job.get()
+        token = _in_job.set(True)
         self.depth += 1
         try:
             yield
+        except Stopped as e:
+            if inner:
+                raise
+            self.notify(str(e), "information")
         finally:
+            _in_job.reset(token)
             self.depth -= 1
             if not self.depth:
+                self.stopping.clear()
                 self.on_progress("", 0, 0)
+
+    def stop(self) -> bool:
+        """Stop what is running (not a mirror sync). False when nothing is.
+
+        No other repo is started, but git finishes the ones it is on: killed halfway through a fetch, a merge or a
+        switch it can leave a lock or half a checkout behind. What only reads, and clones, are cut off at once."""
+        if not self.depth and not self.cuttable:
+            return False
+        if self.depth:
+            self.stopping.set()
+        for work in self.cuttable:
+            work.cancel()
+        return True
+
+    def stop_mirror(self) -> bool:
+        """Let a mirror sync finish the repos it is on and end there. False when none is running."""
+        if self.mirroring:
+            self.stopping_mirror.set()
+        return self.mirroring
+
+    async def _cuttable[T](self, work: Awaitable[T], stopped: str) -> T:
+        """Await work that stop() may cancel at any point; that raises Stopped with this text."""
+        task = asyncio.ensure_future(work)
+        self.cuttable.add(task)
+        if self.stopping.is_set():
+            task.cancel()
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if task.cancelled() and not asyncio.current_task().cancelling():  # by stop(), not with its caller
+                raise Stopped(stopped) from None
+            raise
+        finally:
+            self.cuttable.discard(task)
 
     def _step(self, label: str, done: int, total: int) -> None:
         """Progress of work that lets the UI start a batch meanwhile, whose own progress then goes first."""
@@ -123,10 +175,12 @@ class Workbench:
         worker: Callable[[Path], Awaitable[RepoState]],
         paths: list[Path] | None = None,
         reset: bool = False,
-    ) -> bool:
-        """Run worker on each repo (all of them when paths is None). False when another batch is running.
+        finish: bool = False,
+    ) -> bool | None:
+        """Run worker on each repo (all of them when paths is None). False when another batch is running, None when
+        it was stopped (inside a job, that raises Stopped and ends the job).
 
-        reset: drop the repos that are gone from the root."""
+        reset: drop the repos that are gone from the root. finish: do it even in a job that was stopped."""
         async with self.job():
             if self.busy:
                 self.notify(f"{self.busy} is still running", "warning")
@@ -141,8 +195,10 @@ class Workbench:
                     self._changed()
                 done = 0
 
-                def on_done(st: RepoState) -> None:
+                def on_done(st: RepoState | None) -> None:
                     nonlocal done
+                    if st is None:
+                        return
                     done += 1
                     github.attach([st], self.prs)
                     old = self.states.get(str(st.path))
@@ -154,9 +210,11 @@ class Workbench:
                     self.on_repo(st)
                     self.on_progress(label, done, len(paths))
 
-                async def tracked(path: Path) -> RepoState:
+                async def tracked(path: Path) -> RepoState | None:
                     key = str(path)
                     self.waiting.discard(key)
+                    if self.stopping.is_set() and not finish:
+                        return None
                     self.working.add(key)
                     try:
                         return await worker(path)
@@ -173,6 +231,8 @@ class Workbench:
             await self._relink(None if self.unlinked else paths)
             self.unlinked = False
             self._changed()
+            if self.stopping.is_set() and not finish:
+                raise Stopped(f"{label} stopped: {done} of {len(paths)} repos done")
             return True
 
     async def _load_prs(self) -> None:
@@ -180,31 +240,47 @@ class Workbench:
         try:
             with self._loading_prs():
                 await self._find_prs()
+        except Stopped as e:
+            self.prs_error = "the GitHub lookup was stopped"
+            self.notify(str(e), "information")
         finally:
             if not self.depth:  # a job of its own tells when it is over
                 self.on_progress("", 0, 0)
 
     async def _find_prs(self) -> None:
-        data = await github.fetch_prs(self.states.values(), on_step=partial(self._step, "Asking GitHub about PRs"))
+        lookup = github.fetch_prs(self.states.values(), on_step=partial(self._step, "Asking GitHub about PRs"))
+        data = await self._cuttable(lookup, "Stopped asking GitHub about PRs")
         self.prs_error = data.error
-        if data.error:
-            self.notify(f"PR status unavailable: {data.error}", "warning")
+        self._tell_gh("PR status unavailable", data.error)
         if data.prs or data.canonical or not data.error:
             self.prs = data
             github.attach(self.states.values(), data)
             await self._relink([])  # canonical names can change which pack mod a repo matches
             self._changed()
 
+    def _tell_gh(self, what: str, error: str | None, quiet: bool = False) -> None:
+        """Say that a GitHub query failed. That gh is missing or logged out is told once, not by every query."""
+        if error in github.SETUP_ERRORS:
+            if error != self.gh_problem:
+                self.gh_problem = error
+                self._changed()  # the PR tabs say so
+                need = f"PRs, reviews and Cleanup need GitHub, but {error}"
+                self.notify(f"{need}: Tools tab, Check the setup", "warning")
+        elif error and not quiet:
+            self.notify(f"{what}: {error}", "warning")
+
     async def _load_mine(self) -> None:
         items, error = await github.fetch_mine()
+        self._tell_gh("Your PRs", error, quiet=True)
+        if error not in github.SETUP_ERRORS:  # the one query every load makes
+            self.gh_problem = ""
         if items or not error:
             self.mine = items
             self._changed()
 
     async def _load_reviews(self, quiet: bool = False) -> None:
         items, error = await github.fetch_reviews(self.team_reviews)
-        if error and not quiet:
-            self.notify(f"Review requests: {error}", "warning")
+        self._tell_gh("Review requests", error, quiet)
         if items or not error:
             self.reviews = items
             self._changed()
@@ -212,7 +288,8 @@ class Workbench:
     async def reload_prs(self) -> None:
         """Load your PRs, review requests and branch PRs again, without rescanning the repos."""
         async with self.job():
-            await asyncio.gather(self._load_prs(), self._load_mine(), self._load_reviews())
+            loads = asyncio.gather(self._load_prs(), self._load_mine(), self._load_reviews())
+            await self._cuttable(loads, "Stopped: the PRs shown are the earlier ones")
 
     async def toggle_team(self, on: bool) -> None:
         """Show or hide the review requests that reach you through a team."""
@@ -241,8 +318,7 @@ class Workbench:
             found = await github.fetch_org(self.cfg.org)
         finally:
             self.org_searching = False
-        if found.error:
-            self.notify(f"Org PRs: {found.error}", "warning")
+        self._tell_gh("Org PRs", found.error)
         if found.items or not found.error:
             self.org = found
             self._changed()
@@ -291,14 +367,16 @@ class Workbench:
             if len(states) > 1:
                 self._step("Counting commits since the pack", done, len(states))
 
-        await ops.pack_progress(states, branch, self.cfg.concurrency, on_done)
+        with contextlib.suppress(Stopped):  # the counts are missing until the next scan, the versions are there
+            await self._cuttable(ops.pack_progress(states, branch, self.cfg.concurrency, on_done), "")
 
     # --- actions -------------------------------------------------------------
 
     async def checkout(self, item: ReviewItem, st: RepoState) -> None:
         """Check out a pull request in its local repo."""
         async with self.job():
-            head, error = await github.pr_head(item.repo, item.pr.number, self.cfg.clone_protocol)
+            asked = github.pr_head(item.repo, item.pr.number, self.cfg.clone_protocol)
+            head, error = await self._cuttable(asked, f"Stopped: #{item.pr.number} is not checked out")
             if not head:
                 self.notify(f"#{item.pr.number}: {error}", "error")
                 return
@@ -313,18 +391,22 @@ class Workbench:
                     self._changed()
                 self.notify(f"{st.name}: {new.note.text}", "error" if failed else "information")
 
-    async def find_cleanup(self, states: list[RepoState]) -> tuple[list[tuple[RepoState, Branch]], list]:
-        """Merged branches safe to delete, and the merged ones kept for their local commits."""
-        async with self.job():
-            await self.prs_loaded.wait()
-            states = [self.states[str(st.path)] for st in states if str(st.path) in self.states]  # as scanned last
-            step = partial(self._step, "Checking merged branches")
-            return await ops.cleanup_candidates(states, True, self.cfg.concurrency, step)
+    async def find_cleanup(self, states: list[RepoState]) -> tuple[list[tuple[RepoState, Branch]], list] | None:
+        """Merged branches safe to delete, and the merged ones kept for their local commits. None when stopped."""
 
-    async def find_to_main(self) -> dict[Path, RepoState]:
-        """Repos parked on a merged branch that can go back to main."""
-        async with self.job():
+        async def find() -> tuple[list[tuple[RepoState, Branch]], list]:
             await self.prs_loaded.wait()
+            latest = [self.states[str(st.path)] for st in states if str(st.path) in self.states]  # as scanned last
+            step = partial(self._step, "Checking merged branches")
+            return await ops.cleanup_candidates(latest, True, self.cfg.concurrency, step)
+
+        async with self.job():
+            return await self._cuttable(find(), "Stopped looking for merged branches")
+
+    async def find_to_main(self) -> dict[Path, RepoState] | None:
+        """Repos parked on a merged branch that can go back to main. None when stopped."""
+        async with self.job():
+            await self._cuttable(self.prs_loaded.wait(), "Stopped looking for parked repos")
             return {st.path: st for st in ops.to_main_candidates(self.states.values())}
 
     async def cleanup(self, safe: list[tuple[RepoState, Branch]], parked: dict[Path, RepoState], switch: bool) -> None:
@@ -340,9 +422,19 @@ class Workbench:
             if not safe:
                 self.notify("Nothing deleted: the merged branches are still checked out", "information")
                 return
-            report = await ops.cleanup(safe)
+
+            def until_stopped() -> Iterator[tuple[RepoState, Branch]]:
+                for item in safe:
+                    if self.stopping.is_set():
+                        return
+                    yield item
+
+            report = await ops.cleanup(until_stopped())
             note, failed = views.finish_cleanup(report)
-            await self.batch("Scanning", lambda p: ops.scan_repo(self.cfg, p), list({st.path for st, _ in safe}))
+            if self.stopping.is_set():
+                note = f"Stopped. {note}"
+            touched = list({st.path for st, _ in safe})
+            await self.batch("Scanning", lambda p: ops.scan_repo(self.cfg, p), touched, finish=True)
             self.notify(note, "warning" if failed else "information")
 
     async def to_main_many(self, candidates: dict[Path, RepoState]) -> None:
@@ -352,7 +444,8 @@ class Workbench:
     async def clone(self, entry: PackEntry) -> None:
         """Clone a pack mod into the root, then scan it so it shows up with the other checkouts."""
         async with self.job():
-            res = await pack.clone(entry, self.cfg.root, self.cfg.clone_protocol)
+            clone = pack.clone(entry, self.cfg.root, self.cfg.clone_protocol)
+            res = await self._cuttable(clone, f"Stopped cloning {entry.repo}")
             if not res.ok:
                 self.notify(f"{entry.name}: {res.message}", "error")
                 return
@@ -379,26 +472,31 @@ class Workbench:
                 self.notify(f"{self.busy} is still running", "warning")
                 return
             self.busy = "Cloning"
-            done = 0
+            done, cloned, failed, stopped = 0, [], [], False
 
             def on_done(job: CloneJob, why: str | None) -> None:
                 nonlocal done
                 done += 1
+                if why:
+                    failed.append((job, why))
+                elif job.dest.is_dir():
+                    cloned.append(job.dest)
                 self.on_progress("Cloning", done, len(jobs))
 
             try:
                 self.on_progress("Cloning", 0, len(jobs))
-                failed = await ops.clone_all(jobs, min(4, self.cfg.concurrency), on_done)
+                await self._cuttable(ops.clone_all(jobs, min(4, self.cfg.concurrency), on_done), "")
+            except Stopped:
+                stopped = True
             finally:
                 self.busy = ""
             for job, why in failed[:FAILURES_SHOWN]:
                 self.notify(f"{job.name}: {why}", "error")
-            failed_jobs = {job for job, _ in failed}
-            cloned = [j.dest for j in jobs if j.dest.is_dir() and j not in failed_jobs]
             if cloned:
-                await self.batch("Scanning", lambda p: ops.scan_repo(self.cfg, p), cloned)
+                await self.batch("Scanning", lambda p: ops.scan_repo(self.cfg, p), cloned, finish=True)
             more = f", {len(failed)} failed" if failed else ""
-            self.notify(f"Cloned {len(cloned)} repos{more}", "warning" if failed else "information")
+            count = f"Stopped: cloned {len(cloned)} of {len(jobs)}" if stopped else f"Cloned {len(cloned)}"
+            self.notify(f"{count} repos{more}", "warning" if failed else "information")
 
     async def download_jars(self) -> None:
         """The jars of closed-source pack mods, into the folder DreamAssemblerXXL expects."""
@@ -423,9 +521,11 @@ class Workbench:
             self.notify("The mirror sync is still running", "warning")
             return None
         self.mirroring = True
+        self.stopping_mirror.clear()
         try:
             async with self.job() if on_step is None else contextlib.nullcontext():
-                outcome = await mirror.run_sync(self.cfg, root, opts, on_step or self.on_progress)
+                step = on_step or self.on_progress
+                outcome = await mirror.run_sync(self.cfg, root, opts, step, self.stopping_mirror)
         except (mirror.MirrorError, pack.PackError) as e:
             self.notify(f"Mirror: {e}", "error")
             return mirror.Outcome(mirror.Report(), [("red", str(e))], "nothing synced")
@@ -444,6 +544,10 @@ class Workbench:
                 self.notify(line, "error")
             more = f", {len(failed)} could not be deleted (in use?)" if failed else ""
             self.notify(f"Freed {render.megabytes(freed)}{more}", "warning" if failed else "information")
+
+    async def check_setup(self) -> list[setup_check.Check] | None:
+        async with self.job():
+            return await self._cuttable(setup_check.run_checks(self.cfg), "Stopped checking the setup")
 
     async def install_skill(self, agents: list[str]) -> None:
         async with self.job():

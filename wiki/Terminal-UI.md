@@ -22,13 +22,14 @@ on this computer.
 | Reviews | Open PRs asking for your review personally (`t` adds the ones that reach you through a team) |
 | All PRs | Every open PR of the org, marked when you wrote it, are asked to review it, or reviewed it |
 | Pack | Every mod of the current daily and the latest release (or [another build](Pack-and-GitHub-Data#the-two-version-columns)), and whether it is checked out |
-| Tools | spark profiles, clone missing repos, closed-source jars, [source mirror](Source-Mirror#in-the-apps), clean built jars, install the AI skill |
+| Tools | [setup check](Pack-and-GitHub-Data#github-data), spark profiles, clone missing repos, closed-source jars, [source mirror](Source-Mirror#in-the-apps), clean built jars, install the AI skill |
 
 The panel at the bottom gives details on the selected line: branches and their PRs, the last commit, and the
 commits waiting on the release branch.
 
 While a fetch, pull, cleanup or clone runs, a bar above the keys shows how far it got, the time left and the
-last repo done. In the Result column, repos it is on spin and repos still to do say `waiting`.
+last repo done. In the Result column, repos it is on spin and repos still to do say `waiting`. `k`
+[stops it](Safety#stopping).
 
 ## Keys
 
@@ -42,7 +43,9 @@ last repo done. In the Result column, repos it is on spin and repos still to do 
 | `r` | Rescan. On My PRs and Reviews: refresh them from GitHub. On All PRs: search GitHub again |
 | `m` | Switch repos parked on a merged PR branch back to main |
 | `d` | Delete merged branches. Pack tab: only the mods whose two versions differ |
-| `o` / `w` | Open in IntelliJ / open the PR or GitHub page |
+| `k` | Stop what is running |
+| `o` | Open in IntelliJ |
+| `w` | Open the branch's PR, or the page to [open one](Pack-and-GitHub-Data#opening-a-pr), or the GitHub page |
 | `e` / `T` | Open the selected repo in the file manager / in a new terminal window |
 | `t` | Reviews: show team requests. All PRs: show drafts |
 | `v` | All PRs: show only some PRs (see below) |

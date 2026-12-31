@@ -7,9 +7,6 @@ brings what changed, without a GitHub token, and the catalog always goes with th
 import asyncio
 import json
 import logging
-import os
-import shutil
-import stat
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -17,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import cache_dir
+from .git import remove_tree
 from .proc import Result, run
 
 log = logging.getLogger(__name__)
@@ -166,7 +164,7 @@ async def _pull(repo: Path) -> str:
 async def _make(repo: Path) -> str:
     """Clone from scratch, replacing what is there only once it worked. Returns the error, "" when it worked."""
     new = repo.with_name(repo.name + ".new")
-    _remove(new)
+    remove_tree(new)
     new.mkdir(parents=True)
     settings = {
         "remote.origin.url": URL,
@@ -183,22 +181,13 @@ async def _make(repo: Path) -> str:
     error = await _pull(new) if res.ok else res.message
     if not error:
         try:
-            _remove(repo)
+            remove_tree(repo)
             new.rename(repo)
         except OSError as e:
             error = str(e)
     if error:
-        _remove(new)
+        remove_tree(new)
     return error
-
-
-def _remove(path: Path) -> None:
-    def writable(func, name, _exc) -> None:  # git's object files are read-only, which Windows refuses to delete
-        os.chmod(name, stat.S_IWRITE)
-        func(name)
-
-    if path.exists():
-        shutil.rmtree(path, onexc=writable)
 
 
 async def _head(repo: Path) -> str:

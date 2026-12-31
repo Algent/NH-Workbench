@@ -19,7 +19,7 @@ Works on Windows, Linux and macOS. Everything else is in the [wiki](https://gith
 ## Getting started
 
 You need [uv](https://docs.astral.sh/uv/), `git`, and the [`gh` CLI](https://cli.github.com/), logged in.
-Without `gh`, everything but the PR information still works.
+Without `gh`, everything but the PR information and the branch cleanup still works. The Tools tab checks the setup.
 
 ```
 uv sync

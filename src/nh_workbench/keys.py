@@ -33,6 +33,7 @@ ACTIONS = [
     KeyAction("open_terminal", "Open terminal here", "T", "Ctrl+Alt+T"),
     KeyAction("filter", "Filter", "/", "Ctrl+F"),
     KeyAction("sort", "Sort", "s"),
+    KeyAction("stop", "Stop what is running", "k", "Ctrl+.", shown_as="-"),
     KeyAction("extras", "Settings", "x", "Ctrl+,", shown_as="-"),
     KeyAction("open_config", "Open config folder", "C", shown_as="-"),
     KeyAction("open_logs", "Open logs folder", "L", shown_as="-"),

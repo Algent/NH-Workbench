@@ -118,6 +118,7 @@ class RepoState:
     group: str = ""  # gtnh | other | name of the subfolder or the config override
     daily: str = ""  # version the current daily ships, empty if it does not ship this repo
     release: str = ""  # version the latest stable release shipped
+    pack_repo: str = ""  # owner/name the pack builds it from
     compared: str = ""  # version in the build of the second version column (the release unless changed)
     release_branches: list[str] = field(default_factory=list)  # e.g. release/2.9.x, as found on origin
     release_ahead: int | None = None  # commits on the release branch since the compared version

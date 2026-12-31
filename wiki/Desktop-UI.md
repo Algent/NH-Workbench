@@ -39,6 +39,8 @@ Right-clicking a header picks the build the
   branch or group, hide the repo. On a pack mod or a PR: clone, check out, open.
 - **Cleanup** and **To main** list what they will do and ask first; `No` is the default. They need the PRs of the
   local branches: while the status bar says it is asking GitHub about them, both wait for the answer.
+- **Stop**, beside the progress bar while something runs, [stops it](Safety#stopping). The source mirror's window
+  has its own.
 - Tools tab: `Enter` on a tool runs it. spark profiles open in a window of their own, with an overview, call
   tree, tables and the text report ([spark profiles](Spark-Profiles#in-the-apps)).
   The [source mirror](Source-Mirror#in-the-apps) opens a window too, with its own progress bar.
@@ -49,13 +51,14 @@ Right-clicking a header picks the build the
 ## Keys
 
 The terminal UI's [keys](Terminal-UI#keys) work the same way, on the same tabs: `f`, `p`, `F`, `P`, `r`, `m`,
-`d`, `o`, `w`, `c`, `t`, `v`, `b`, `s`, `/`, `Tab`, `x`, `q`. The menus answer to their letters too. Besides those:
+`d`, `k`, `o`, `w`, `c`, `t`, `v`, `b`, `s`, `/`, `Tab`, `x`, `q`. The menus answer to their letters too. Besides those:
 
 | Key | Action |
 |---|---|
 | `Ctrl+F` | Filter by name (`Esc` clears it, `Enter` goes back to the list) |
 | `F5` | Rescan, or refresh from GitHub on the PR tabs |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+.` | Stop what is running |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 

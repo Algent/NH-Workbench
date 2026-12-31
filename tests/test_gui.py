@@ -14,7 +14,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from rich.text import Text  # noqa: E402
 
-from nh_workbench import github, gui, pack  # noqa: E402
+from nh_workbench import github, gui, ops, pack  # noqa: E402
 from nh_workbench.models import PackEntry, PackInfo, PrHead, PrInfo, ReviewItem  # noqa: E402
 from nh_workbench.proc import Result  # noqa: E402
 
@@ -354,7 +354,7 @@ def test_mirror_window_asks_its_folder_then_shows_the_sync(window, monkeypatch, 
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warned.append(text))
     gate, runs = threading.Event(), []
 
-    async def fake_run(cfg, root, opts, on_step=None):
+    async def fake_run(cfg, root, opts, on_step=None, stop=None):
         runs.append((root, opts))
         on_step("Syncing repos", 1, 2)
         await asyncio.to_thread(gate.wait, 10)
@@ -997,3 +997,66 @@ def test_buttons_work_while_github_answers(window, monkeypatch):
     window.loop.loop.call_soon_threadsafe(answer.set)
     wait_for(lambda: not window.running and not window.progress.isVisible())
     wait_for(lambda: "There may be some: no answer" in window.message.text())
+
+
+def test_stop_button_is_there_while_something_runs(window, sandbox):
+    loaded(window)
+    wait_for(lambda: window.progress.isHidden())
+    assert window.stop_button.isHidden()
+    started = []
+
+    async def slow(cfg, path):
+        started.append(path)
+        await asyncio.sleep(0.3)
+        return await ops.scan_repo(cfg, path)
+
+    window._operate("Fetching", slow)
+    assert not window.stop_button.isHidden() and window.stop_button.text() == "■ Stop (k)"
+    wait_for(lambda: started)
+    window._key("k")
+    assert window.stop_button.text() == "Stopping..." and not window.stop_button.isEnabled()
+    wait_for(lambda: not window.running)
+    assert window.stop_button.isHidden() and window.message.text() == "Fetching stopped: 1 of 1 repos done"
+    assert window.tab_actions["fetch"].isEnabled()
+
+    window._operate("Fetching", slow)  # ready for the next one
+    assert window.stop_button.isEnabled() and window.stop_button.text() == "■ Stop (k)"
+    wait_for(lambda: not window.running)
+
+
+def test_setup_check_shows_what_to_fix(window, monkeypatch):
+    from nh_workbench import setup_check
+    from nh_workbench.setup_check import Check
+
+    loaded(window)
+
+    async def checks(cfg):
+        return [Check("git", True, "2.50"), Check("SSH to GitHub", False, "refused", "Clone over HTTPS")]
+
+    shown, saved = [], []
+
+    def answer(box):
+        shown.append(box.text())
+        next(b for b in box.buttons() if b.text() == "Clone over HTTPS").click()
+
+    monkeypatch.setattr(setup_check, "run_checks", checks)
+    monkeypatch.setattr(gui.QMessageBox, "exec", answer)
+    monkeypatch.setattr(window, "apply_settings", saved.extend)
+    window._open_tool("setup")
+    wait_for(lambda: saved)
+    assert saved == [(("clone_protocol",), "https")] and "refused" in shown[0]
+
+
+def test_pr_tabs_say_that_gh_is_missing(window, monkeypatch):
+    loaded(window)
+
+    async def nothing():
+        return [], github.NO_GH
+
+    monkeypatch.setattr(github, "fetch_mine", nothing)
+    window.wb.mine = []
+    window.select_view("mine")
+    window._reload_prs()
+    wait_for(lambda: any("not installed" in text for _, text, _ in window.history) and not window.wb.depth)
+    window._all_loaded(window.model.rows, [], {})
+    assert "not installed" in window.detail.toPlainText() and "Check the setup" in window.detail.toPlainText()

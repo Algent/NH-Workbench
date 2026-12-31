@@ -7,7 +7,7 @@ commits, other branches), so it always matches the repos' origins. Agents read a
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -251,13 +251,32 @@ async def clone(target: Target, path: Path) -> RepoResult:
     return RepoResult(target, "cloned", "", branch.out.strip(), await _sha(path))
 
 
+async def _or_stop[T](work: Awaitable[T], stop: asyncio.Event | None) -> T | None:
+    """Await work, cancelled as soon as stop is set: None then."""
+    task = asyncio.ensure_future(work)
+    if stop is None:
+        return await task
+    stopped = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait({task, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopped.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})  # until what it started is gone
+    return None if task.cancelled() else task.result()
+
+
 async def sync(
     entries: Iterable[PackEntry],
     root: Path,
     concurrency: int = 8,
     prune: bool = False,
     on_done: Callable[[RepoResult], None] | None = None,
+    stop: asyncio.Event | None = None,
 ) -> Report:
+    """Clone or update every repo of the daily. Once stop is set, the updates in progress finish, clones are dropped
+    and the other repos are left as they are."""
     root.mkdir(parents=True, exist_ok=True)
     wanted = targets(entries)
     local = await _local_keys(_repos_in(root))
@@ -266,7 +285,9 @@ async def sync(
     stale = {p.name.lower(): (k, p) for k, p in local.items() if k not in keys}
     taken_over: set[str] = set()
 
-    async def one(target: Target) -> RepoResult:
+    async def one(target: Target) -> RepoResult | None:
+        if stop and stop.is_set():
+            return None
         path = local.get(target.key)
         old = stale.get(target.folder.lower())
         if path is not None:
@@ -279,12 +300,14 @@ async def sync(
         elif (root / target.folder).exists():
             result = RepoResult(target, "failed", f'folder "{target.folder}" is taken by something else')
         else:
-            result = await clone(target, root / target.folder)
-        if on_done:
+            result = await _or_stop(clone(target, root / target.folder), stop)
+        if on_done and result:
             on_done(result)
         return result
 
-    report = Report(await run_all(wanted, one, concurrency))
+    report = Report([r for r in await run_all(wanted, one, concurrency) if r])
+    if len(report.results) < len(wanted):  # stopped
+        return report  # which old folders are taken over is not known yet
     report.extra = sorted(p.name for k, p in local.items() if k not in keys and k not in taken_over)
     if prune and report.extra:
         (root / REMOVED).mkdir(exist_ok=True)
@@ -476,17 +499,19 @@ class Outcome:
 Step = Callable[[str, int, int], None]  # label, done, total (0: no count)
 
 
-async def run_sync(cfg: Config, root: Path, opts: Options, on_step: Step | None = None) -> Outcome:
+async def run_sync(
+    cfg: Config, root: Path, opts: Options, on_step: Step | None = None, stop: asyncio.Event | None = None
+) -> Outcome:
     """Check the folder, load the daily manifest, sync the repos, then the jars, and rewrite the files at the root.
     The Minecraft sources are made meanwhile: they need neither. Raises MirrorError or pack.PackError before
-    anything changed in the repos."""
+    anything changed in the repos. Setting stop ends it early, the next sync does the rest."""
     step = on_step or (lambda label, done, total: None)
     check_root(root, cfg.root, opts.adopt)
     minecraft = None
     if opts.minecraft or opts.refresh_minecraft:
         minecraft = asyncio.create_task(mirror_extra.minecraft_src(root, config.cache_dir(), opts.refresh_minecraft))
     try:
-        return await _run_sync(cfg, root, opts, step, minecraft)
+        return await _run_sync(cfg, root, opts, step, minecraft, stop)
     finally:
         if minecraft and not minecraft.done():  # failed before waiting for it: stop gradle too
             minecraft.cancel()
@@ -494,7 +519,14 @@ async def run_sync(cfg: Config, root: Path, opts: Options, on_step: Step | None 
                 await minecraft
 
 
-async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraft: asyncio.Task[str] | None) -> Outcome:
+async def _run_sync(
+    cfg: Config,
+    root: Path,
+    opts: Options,
+    step: Step,
+    minecraft: asyncio.Task[str] | None,
+    stop: asyncio.Event | None,
+) -> Outcome:
     step("Loading the daily manifest", 0, 0)
     info = await pack.load(cfg, force=True)
     total = len(targets(info.entries))
@@ -506,7 +538,7 @@ async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraf
         step("Syncing repos", done, total)
 
     step("Syncing repos", 0, total)
-    report = await sync(info.entries, root, cfg.concurrency, opts.prune, advance)
+    report = await sync(info.entries, root, cfg.concurrency, opts.prune, advance, stop)
     colours = {"cloned": "green", "updated": "cyan", "failed": "red"}
     lines: list[tuple[str, str]] = [("yellow", info.warning)] if info.warning else []
     for r in sorted(report.results, key=lambda r: r.target.folder.lower()):
@@ -517,6 +549,11 @@ async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraf
             lines.append(("yellow", f"reset {r.target.folder}: {r.discarded} local change(s) thrown away"))
     for name in report.extra:
         lines.append(("dim", f"{name}: {f'moved to {REMOVED}' if name in report.moved else 'no longer in the daily'}"))
+
+    if len(report.results) < total:  # stopped
+        if report.results and not is_mirror(root):  # its first sync: known as a mirror from now on
+            await asyncio.to_thread(write_index, root, info, report)
+        return Outcome(report, lines, f"stopped after {len(report.results)} of {total} repos, sync again for the rest")
 
     closed_folder = mirror_extra.CLOSED
     if opts.closed:
@@ -531,9 +568,10 @@ async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraf
         if not minecraft.done():
             step(f"Waiting for {mirror_extra.MINECRAFT} (a new buildscript takes a few minutes)", 0, 0)
         try:
-            text = await minecraft
+            text = await _or_stop(minecraft, stop)
             colour = "dim" if not text or text.startswith("kept") else "cyan"
-            lines.append((colour, f"{mirror_extra.MINECRAFT}: {text or 'current'}"))
+            text = "stopped, the next sync makes it" if text is None else text or "current"
+            lines.append((colour, f"{mirror_extra.MINECRAFT}: {text}"))
         except mirror_extra.ExtraError as e:
             lines.append(("red", f"failed {mirror_extra.MINECRAFT}: {e}"))
     step("Writing the index", 0, 0)

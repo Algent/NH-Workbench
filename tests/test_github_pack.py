@@ -398,7 +398,7 @@ async def test_graphql_retries_once_but_not_without_gh(monkeypatch):
         return Result(127, "", "not found")
 
     monkeypatch.setattr(github, "run", missing)
-    assert await github._graphql("query { x }") == (None, "gh CLI not found") and len(calls) == 1
+    assert await github._graphql("query { x }") == (None, github.NO_GH) and len(calls) == 1
 
 
 def test_version_order_and_release_branch():

@@ -142,6 +142,7 @@ LETTER_ACTIONS = [
 ASC, DESC = Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder
 PR_SORT_COLUMNS = {"updated": ("Updated", ASC), "small": ("Size", ASC), "large": ("Size", DESC), "repo": ("Repo", ASC)}
 REPO_VIEWS = [key for key, (_, keep) in VIEWS.items() if keep is not None]
+OPEN_WEB_TIP = "The PR of the line, a new one for a pushed branch without, or the GitHub page"
 HISTORY_SIZE = 300  # messages kept for the status bar's history
 VIEW_KEYS = list(VIEWS)  # the same tabs as the terminal UI, in the same order
 
@@ -856,6 +857,10 @@ class MainWindow(QMainWindow):
         self.flush_timer.setInterval(100)
         self.flush_timer.timeout.connect(self._flush)
         self.last_loaded = 0.0  # time.monotonic() of the last rescan, for auto-refresh
+        self.stop_button = QToolButton()  # beside the progress bar, while something runs
+        self.stop_button.setAutoRaise(True)
+        self.stop_button.clicked.connect(self._stop)
+        self.stop_button.hide()
         bar = QToolBar("Actions")
         bar.setMovable(False)
         self.addToolBar(bar)
@@ -884,7 +889,7 @@ class MainWindow(QMainWindow):
             ("toggle_team", "Team reviews", self._toggle_team, "Also requests made to your teams"),
             ("toggle_drafts", "Drafts", self._refresh_org, "Also list draft PRs"),
             ("pr_filters", "Show only...", self._pr_filters, "Only some of the org's PRs"),
-            ("open_web", "Open in browser", lambda: self._act("web"), "PR or GitHub page of the line"),
+            ("open_web", "Open in browser", lambda: self._act("web"), OPEN_WEB_TIP),
             ("open_ide", "Open in IntelliJ", lambda: self._act("ide"), "Open the checkout of the line"),
         ):
             action = QAction(label, self)
@@ -914,6 +919,7 @@ class MainWindow(QMainWindow):
         self.key_actions: dict[str, QAction] = {}  # rebindable shortcuts off the toolbar
         for key_id, slot in (
             ("filter", lambda: (self.filter.setFocus(), self.filter.selectAll())),
+            ("stop", lambda: self._stop()),
             ("extras", lambda: self.open_settings()),
             ("open_files", lambda: self._act("folder")),
             ("open_terminal", lambda: self._act("terminal")),
@@ -998,6 +1004,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         self.statusBar().addWidget(self.message, 1)
         self.statusBar().addPermanentWidget(self.progress)
+        self.statusBar().addPermanentWidget(self.stop_button)
         self.history: list[tuple[str, str, bool]] = []  # (time, text, warning), oldest first
         self.unseen_warnings = 0
         self.history_menu = HistoryMenu(self)
@@ -1110,6 +1117,7 @@ class MainWindow(QMainWindow):
             self._busy(False)
             self.model.unmark()
             self.progress.hide()
+            self.stop_button.hide()
             if self.progress_text and self.message.text() == self.progress_text:  # not a message shown since
                 self.message.setText(f"{len(self.model.rows)} repos")
             self.progress_text = ""
@@ -1124,6 +1132,10 @@ class MainWindow(QMainWindow):
         self.progress.setMaximum(total)
         self.progress.setValue(done)
         self.progress.show()
+        if self.stop_button.isHidden():
+            self.stop_button.setText(self.stop_label)
+            self.stop_button.setEnabled(True)
+            self.stop_button.show()
         self.progress_text = f"{label}..."
         self._show_message(self.progress_text)  # passing state, not kept in the history
 
@@ -1287,6 +1299,8 @@ class MainWindow(QMainWindow):
             tool = self.tools.current()
             status = tool_status(tool[0], self.cfg, self.pack.source.rows, self.model.rows)
             content = Group(Text(tool[3]), Text(status, "bold"))
+        elif self._view() in PR_VIEWS and self.wb.gh_problem:
+            content = Text(views.gh_problem_text(self.wb.gh_problem), "yellow")
         else:
             self.detail.clear()
             return
@@ -1315,6 +1329,22 @@ class MainWindow(QMainWindow):
         self.model.mark(paths, label)
         self._progress(label, 0, len(paths))
         return paths
+
+    def _stop(self) -> None:
+        if not self.stop_button.isEnabled() or self.stop_button.isHidden():
+            return
+        self.stop_button.setEnabled(False)
+        self.stop_button.setText("Stopping...")
+
+        async def stop() -> bool:
+            return self.wb.stop()
+
+        def done(stopped: bool) -> None:
+            if not stopped:  # pressed before the job had started: it can be pressed again
+                self.stop_button.setText(self.stop_label)
+                self.stop_button.setEnabled(True)
+
+        self._then(stop(), done)
 
     def _operate(self, label: str, worker: Callable[[Config, Path], Awaitable[RepoState]], st=None) -> None:
         paths = self._start(label, [st.path] if st else None)
@@ -1352,6 +1382,11 @@ class MainWindow(QMainWindow):
                 letter += f"; {self.letters[action_id + '_one']}: the selected one"
             keys = ", ".join(k for k in (letter, shortcuts[action_id]) if k)
             self.tab_actions[action_id].setToolTip(f"{tip} ({keys})")
+        stop = self.letters["stop"] or shortcuts["stop"]
+        self.stop_label = f"■ Stop ({stop})" if stop else "■ Stop"
+        self.stop_button.setText(self.stop_label)
+        keys = ", ".join(k for k in (self.letters["stop"], shortcuts["stop"]) if k)
+        self.stop_button.setToolTip(f"Start nothing more; git finishes the repos it is on ({keys})")
         find = shortcuts["filter"]
         self.filter.setPlaceholderText(f"Filter by name ({find})" if find else "Filter by name")
         self.cog.setToolTip(f"Settings ({', '.join(k for k in (self.letters['extras'], shortcuts['extras']) if k)})")
@@ -1425,7 +1460,7 @@ class MainWindow(QMainWindow):
         if entry:
             return entry.name, pack_actions(entry, self.cfg), lambda a: self._pack_action(a, entry)
         if st and not st.error:
-            return st.name, repo_actions(st, self.cfg.ide_off), lambda a: self._repo_action(a, st)
+            return st.name, repo_actions(st, self.cfg.ide_off, self.cfg.org), lambda a: self._repo_action(a, st)
         return None
 
     def _menu(self, where=None) -> None:
@@ -1466,6 +1501,7 @@ class MainWindow(QMainWindow):
         anywhere = {
             letters["filter"]: ("filter", lambda: (self.filter.setFocus(), self.filter.selectAll())),
             letters["sort"]: ("sort", self._cycle_sort),
+            letters["stop"]: ("", self._stop),
             letters["extras"]: ("", self.open_settings),
             letters["open_config"]: ("", lambda: open_folder("config")),
             letters["open_logs"]: ("", lambda: open_folder("logs")),
@@ -1552,6 +1588,30 @@ class MainWindow(QMainWindow):
             self._tool_clean()
         elif key == "skill":
             self._tool_skill()
+        elif key == "setup":
+            self._tool_setup()
+
+    def _tool_setup(self) -> None:
+        if self._start("Checking the setup", []) is not None:
+            self._then(self.wb.check_setup(), self._show_setup)
+
+    def _show_setup(self, checks: list | None) -> None:
+        if checks is None:  # stopped
+            return
+        box = QMessageBox(QMessageBox.Icon.NoIcon, "Setup", "", parent=self)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(rich_html(views.setup_report(checks), self.theme, 110, self.cfg.font_size))
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)  # the commands to run
+        again = box.addButton("Check again", QMessageBox.ButtonRole.ActionRole)
+        https = None
+        if self.cfg.clone_protocol == "ssh" and not all(c.ok for c in checks if "SSH" in c.name):
+            https = box.addButton("Clone over HTTPS", QMessageBox.ButtonRole.ActionRole)
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Close))
+        box.exec()
+        if https is not None and box.clickedButton() is https:
+            self.apply_settings([(("clone_protocol",), "https")])
+        elif box.clickedButton() is again:
+            self._tool_setup()
 
     def _tool_mirror(self) -> None:
         from .gui_mirror import MirrorWindow
@@ -1610,7 +1670,7 @@ class MainWindow(QMainWindow):
     def _cleanup(self, states: list[RepoState]) -> None:
         """Delete merged branches, after saying which: d in the terminal UI (all repos) or its repo menu (one)."""
         if self._start("Looking for merged branches", []) is not None:
-            self._then(self.wb.find_cleanup(states), lambda found: self._confirm_cleanup(*found))
+            self._then(self.wb.find_cleanup(states), lambda found: found and self._confirm_cleanup(*found))
 
     def _confirm_cleanup(self, safe: list, unpushed: list) -> None:
         if not safe:
@@ -1637,7 +1697,9 @@ class MainWindow(QMainWindow):
         if self._start("Looking for parked repos", []) is not None:
             self._then(self.wb.find_to_main(), self._confirm_to_main)
 
-    def _confirm_to_main(self, candidates: dict[Path, RepoState]) -> None:
+    def _confirm_to_main(self, candidates: dict[Path, RepoState] | None) -> None:
+        if candidates is None:  # stopped
+            return
         if not candidates:
             self._notify(views.no_to_main_note(self.wb.prs_error), bool(self.wb.prs_error))
             return
@@ -1795,10 +1857,11 @@ class MainWindow(QMainWindow):
             if self._start("Switching", [st.path]) is not None:
                 self.run(self.wb.batch("Switching", lambda p: ops.to_main(self.cfg, st), [st.path]))
         elif action_id == "web":
-            pr = st.current.pr if st.current else None
-            url = pr.url if pr else (f"https://github.com/{st.slug}" if st.slug else None)
+            url = views.web_page(st, self.cfg.org)[1]
             if url:
                 webbrowser.open(url)
+        elif action_id == "repo_page":
+            webbrowser.open(views.repo_page(st))
         elif action_id == "folder":
             proc.open_path(st.path)
         elif action_id == "terminal":

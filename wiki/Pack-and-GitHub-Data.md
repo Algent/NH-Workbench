@@ -42,9 +42,20 @@ Pack mods outside the org: see [Configuration](Configuration#pack-mods-outside-t
 
 ## GitHub data
 
-PR information comes from GitHub through the [`gh` CLI](https://cli.github.com/); without it logged in,
-everything but the PR information still works. The repo tabs and My PRs reload on every rescan, Reviews too
-(team requests only on demand, they are slow to search).
+PR information comes from GitHub through the [`gh` CLI](https://cli.github.com/), installed and logged in
+(`gh auth login`); without it, everything but the PR information and Cleanup still works. **Check the setup**, on the
+Tools tab, tells whether git, `gh` and SSH work and how to fix them.
+
+The repo tabs and My PRs reload on every rescan, Reviews too (team requests only on demand, they are slow to
+search).
+
+## Opening a PR
+
+On a pushed branch without a PR, `w` opens GitHub's page to make one, into the repo and branch the pack builds the
+mod from. GitHub's own offer after a push goes to the repo that one was forked from, often with a huge diff. The
+repo's menu still has its GitHub page.
+
+## All PRs
 
 All PRs searches GitHub only when the tab is opened and its last search is over 30 minutes old; it takes
 about 20 seconds, and otherwise shows the copy saved in the cache folder. Auto-refresh leaves it alone.

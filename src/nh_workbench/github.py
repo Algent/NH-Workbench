@@ -175,7 +175,8 @@ async def fetch_prs(states: Iterable[RepoState], on_step: Callable[[int, int], N
     async def ask(chunk: list[Target]) -> tuple[dict | None, str | None]:
         nonlocal done, answered, last_error
         async with slots:
-            if done >= _AT_ONCE and not answered:  # GitHub is out of reach: do not wait out every request
+            # Out of reach, or not set up: do not wait out every request.
+            if last_error in SETUP_ERRORS or (done >= _AT_ONCE and not answered):
                 data, error = None, last_error
             else:
                 data, error = await _graphql(build_query(chunk))
@@ -196,7 +197,7 @@ async def fetch_prs(states: Iterable[RepoState], on_step: Callable[[int, int], N
             result.error = error
         else:
             parse_response(data, chunk, result)
-    if failed:
+    if failed and result.error not in SETUP_ERRORS:
         names = sorted(set(failed))
         shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
         result.error = f"GitHub query failed for {shown} ({result.error})"
@@ -207,27 +208,39 @@ async def _graphql(query: str, attempts: int = 2) -> tuple[dict | None, str | No
     """Run a query through the gh CLI. Returns (data, None) or (None, why it failed)."""
     data, error = await _graphql_once(query)
     # Connections to GitHub drop now and then; one more try saves a whole batch of repos.
-    if data is None and attempts > 1 and error != _NO_GH:
+    if data is None and attempts > 1 and error not in SETUP_ERRORS:
         return await _graphql(query, attempts - 1)
     return data, error
 
 
-_NO_GH = "gh CLI not found"
+NO_GH = "the GitHub CLI (gh) is not installed"
+NO_LOGIN = "the GitHub CLI (gh) is not logged in"
+SETUP_ERRORS = (NO_GH, NO_LOGIN)  # no query works until the user does something about it
 
 
 async def _graphql_once(query: str) -> tuple[dict | None, str | None]:
     res = await run("gh", "api", "graphql", "--input", "-", stdin=json.dumps({"query": query}), timeout=30)
     if res.code == 127:
-        return None, _NO_GH
+        return None, NO_GH
+    if res.code == 4 or "gh auth login" in res.err:  # 4: gh's own code for this
+        return None, NO_LOGIN
     try:
         payload = json.loads(res.out)
     except ValueError:
         return None, res.message
+    if payload.get("message") == "Bad credentials":  # the login expired or was revoked
+        return None, NO_LOGIN
     # gh exits non-zero on partial errors (a deleted repo, an unknown PR number) but still returns data.
     if not payload.get("data"):
         errors = payload.get("errors") or [{}]
         return None, errors[0].get("message") or payload.get("message") or res.message
     return payload["data"], None
+
+
+async def viewer() -> tuple[str | None, str | None]:
+    """(login of the account gh uses, None) or (None, why there is none)."""
+    data, error = await _graphql("query { viewer { login } }")
+    return ((data.get("viewer") or {}).get("login"), None) if data else (None, error)
 
 
 @dataclass(frozen=True)

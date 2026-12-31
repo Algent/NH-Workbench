@@ -23,6 +23,7 @@ Everything is in `src/nh_workbench`. The UIs sit on top of modules that know not
 | `render.py` | The Rich text of every cell and table, shared by the command line and both UIs |
 | `views.py` | What both UIs show: the tabs, columns, sorts, which actions each tab has, the detail pane |
 | `workbench.py` | What both UIs keep: repo states, PR and pack data, and the batches that update them |
+| `setup_check.py` | Whether git, gh and SSH work, and how to fix them |
 | `keys.py` | The rebindable keys, shared by both UIs |
 | `__init__.py` | Configures the spark tool, the [sparknh-reader](https://github.com/GTNewHorizons/SparkNH-Reader) package: its name and its cache folder |
 | `cli.py` | The command line (Typer) |

@@ -1313,7 +1313,7 @@ async def test_tools_mirror_asks_for_its_folder_then_syncs(sandbox, offline, mon
     monkeypatch.setattr(config, "config_path", lambda: cfg_file)
     runs = []
 
-    async def fake_run(cfg, root, opts, on_step=None):
+    async def fake_run(cfg, root, opts, on_step=None, stop=None):
         runs.append((root, opts))
         on_step("Syncing repos", 1, 1)
         root.mkdir(parents=True, exist_ok=True)
@@ -1441,3 +1441,62 @@ async def test_cleanup_and_to_main_say_what_they_wait_for(sandbox, offline):
         app.wb.busy = ""
         told = [n.message for n in app._notifications]
         assert told.count("Fetching is still running") == 2
+
+
+async def test_stop_key(sandbox, offline):
+    import asyncio
+
+    from nh_workbench import ops
+
+    app = RepoApp(sandbox.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settle(app, pilot)
+        assert not app.check_action("stop", ())
+        go = asyncio.Event()
+
+        async def slow(path):
+            await go.wait()
+            return await ops.scan_repo(sandbox.cfg, path)
+
+        job = asyncio.create_task(app.wb.batch("Fetching", slow))
+        await pilot.pause(0.3)
+        assert app.check_action("stop", ())
+        await pilot.press("k")
+        await pilot.pause(0.3)
+        assert "stopping" in str(app.query_one("#progress-info").content) and not job.done()
+        go.set()
+        assert not await job
+        await settle(app, pilot)
+        assert "Fetching stopped: 1 of 1 repos done" in [n.message for n in app._notifications]
+        assert not app.check_action("stop", ())
+
+
+async def test_setup_check_from_the_tools_tab(sandbox, offline, monkeypatch, tmp_path):
+    from nh_workbench import config, setup_check
+    from nh_workbench.setup_check import Check
+    from nh_workbench.tui import MenuScreen
+
+    monkeypatch.setattr(config, "config_path", lambda: tmp_path / "config.toml")
+
+    async def checks(cfg):
+        return [Check("SSH to GitHub", cfg.clone_protocol == "https", "x", "Clone over HTTPS")]
+
+    monkeypatch.setattr(setup_check, "run_checks", checks)
+    app = RepoApp(sandbox.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settle(app, pilot)
+
+        async def dialog(ok: bool) -> None:
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, MenuScreen) and ("✓" in app.screen._info.plain) == ok:
+                    return
+            raise AssertionError("no setup dialog")
+
+        app._open_tool("setup")
+        await dialog(ok=False)
+        await pilot.press("s")  # over HTTPS instead, then checked again
+        await dialog(ok=True)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.cfg.clone_protocol == "https"

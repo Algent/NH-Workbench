@@ -238,3 +238,39 @@ async def test_run_sync_makes_the_minecraft_sources_meanwhile(remote, monkeypatc
     with pytest.raises(pack.PackError):
         await mirror.run_sync(cfg, remote.mirror, mirror.Options(closed=False))
     assert cancelled == [True]
+
+
+async def test_a_stopped_sync_leaves_the_rest_for_the_next_one(remote, monkeypatch):
+    import asyncio
+
+    from nh_workbench import git, pack
+    from nh_workbench.config import Config
+
+    entries = [entry("Mod"), entry("Slow", "GTNewHorizons/Slow"), entry("Third", "GTNewHorizons/Third")]
+
+    async def fake_load(cfg, force=False):
+        return PackInfo(entries=entries, daily_config="2.8.0-nightly-99")
+
+    stop, clone, dropped = asyncio.Event(), git.clone, []
+
+    async def slow_clone(url, dest, branch=None):
+        if "Slow" not in url:
+            return await clone(url, dest, branch)
+        stop.set()  # pressed while this one runs
+        try:
+            await asyncio.sleep(60)
+        finally:
+            dropped.append(dest.name)
+
+    monkeypatch.setattr(pack, "load", fake_load)
+    monkeypatch.setattr(git, "clone", slow_clone)
+    cfg = Config(root=remote.root, concurrency=1)
+    opts = mirror.Options(prune=True, closed=False, minecraft=False)
+    outcome = await asyncio.wait_for(mirror.run_sync(cfg, remote.mirror, opts, stop=stop), 20)
+    assert dropped == ["Slow"] and outcome.summary == "stopped after 1 of 3 repos, sync again for the rest"
+    assert not outcome.failed and not mirror.needs_adopt(remote.mirror)  # known as a mirror: no question next time
+
+    before = (remote.mirror / mirror.INDEX_JSON).read_text("utf-8")
+    entries.pop(0)  # Mod left the daily: a stopped sync neither moves it away nor rewrites the index
+    await mirror.run_sync(cfg, remote.mirror, opts, stop=stop)
+    assert (remote.mirror / "Mod").is_dir() and (remote.mirror / mirror.INDEX_JSON).read_text("utf-8") == before

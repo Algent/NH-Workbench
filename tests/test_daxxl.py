@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nh_workbench import config, daxxl, pack, render
+from nh_workbench import config, daxxl, git, pack, render
 
 ORG = "https://github.com/GTNewHorizons/"
 RELEASES = ["2.8.4", "2.9.3", "2.9.0-RC-2", "2.9.9", "daily", "experimental"]  # 2.9.9: no manifest yet
@@ -167,7 +167,7 @@ async def test_keeps_the_last_data_when_github_fails(source, cfg):
     assert (await pack.load(cfg)).warning == ""  # not asked again within the hour
 
     shutil.rmtree(daxxl.folder() / "catalog")
-    daxxl._remove(daxxl.folder())
+    git.remove_tree(daxxl.folder())
     with pytest.raises(pack.PackError, match="Could not download the pack data"):
         await pack.load(cfg)
 
@@ -184,7 +184,7 @@ async def test_keeps_the_last_data_when_the_format_changes(source, cfg, change):
     source.commit()
     info = await pack.load(cfg, force=True)
     assert gt5(info) == "5.10" and "NH Workbench needs an update" in info.warning
-    daxxl._remove(daxxl.folder())
+    git.remove_tree(daxxl.folder())
     with pytest.raises(pack.PackError, match="NH Workbench needs an update"):
         await pack.load(cfg)
 

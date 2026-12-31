@@ -1,10 +1,14 @@
 import asyncio
+import contextlib
+import os
 import re
+import shutil
+import stat
 from datetime import datetime
 from pathlib import Path
 
 from .models import Branch, Outcome, Remote, RepoState, Worktree
-from .proc import Result, run
+from .proc import TIMED_OUT, Result, run
 
 _GITHUB = re.compile(r"github\.com[:/]([^/]+)/(.+?)(?:\.git)?/?$", re.IGNORECASE)
 _REMOTE = re.compile(r"^(?:\w+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.+?)(?:\.git)?/?$")
@@ -288,13 +292,39 @@ def clone_url(host: str, slug: str, protocol: str = "ssh") -> str:
 _SSH_REFUSED = ("Permission denied (publickey", "Host key verification failed", "Could not resolve hostname")
 
 
+def ssh_refused(res: Result) -> bool:
+    return any(s in res.err for s in _SSH_REFUSED)
+
+
+async def probe(url: str) -> Result:
+    """Whether git can read the repo at url, without downloading it."""
+    return await run("git", "ls-remote", url, "HEAD", timeout=30)
+
+
 def clone_error(res: Result) -> str:
     """Why a clone failed, in one line; SSH refusals get a pointer to the HTTPS setting."""
-    if any(s in res.err for s in _SSH_REFUSED):
+    if ssh_refused(res):
         return "SSH refused (no key for GitHub, or unknown host key). Settings (x) can switch cloning to HTTPS"
     return res.message
 
 
+def remove_tree(path: Path) -> None:
+    def writable(func, name, _exc) -> None:  # git's object files are read-only, which Windows refuses to delete
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+
+    if path.exists():
+        shutil.rmtree(path, onexc=writable)
+
+
 async def clone(url: str, dest: Path, branch: str | None = None) -> Result:
+    """Clone into dest. Killed halfway (stopped, or timed out) git cannot remove its half a clone: done here."""
     args = ["--branch", branch] if branch else []
-    return await run("git", "clone", *args, url, str(dest), timeout=3600)
+    new, res = not dest.exists(), None
+    try:
+        res = await run("git", "clone", *args, url, str(dest), timeout=3600)
+        return res
+    finally:
+        if new and (res is None or res.code == TIMED_OUT):
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(remove_tree, dest)

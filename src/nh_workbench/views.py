@@ -7,15 +7,16 @@ The terminal UI shows the Rich text as is; the desktop UI turns it into HTML, so
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 from sparknh_reader import skill_install as skill
 
-from . import APP_NAME, config, git, github, mirror, ops, pack, render, spark_update
+from . import APP_NAME, config, git, github, mirror, ops, pack, render, setup_check, spark_update
 from .config import Config
-from .models import Branch, CloneJob, PackEntry, PackInfo, RepoState, ReviewItem
+from .models import Branch, CloneJob, PackEntry, PackInfo, Remote, RepoState, ReviewItem
 
 VIEWS: dict[str, tuple[str, Callable[[RepoState], bool] | None]] = {
     "all": ("All", lambda st: True),
@@ -92,6 +93,13 @@ TOOLS = [
         "Install AI skill",
         "Let Claude Code, Codex or OpenCode read spark links with this tool, in any project",
         "Installs the spark-profile skill for the agent you pick. Same as `nh-workbench tools install-skill`.",
+    ),
+    (
+        "setup",
+        "Check the setup",
+        "Whether git, the GitHub CLI and SSH work, and how to fix what does not",
+        "PRs, reviews and Cleanup need the GitHub CLI (gh), installed and logged in. Cloning needs SSH access to"
+        " GitHub, unless Settings makes it use HTTPS.",
     ),
 ]
 NOT_ON_TOOLS = {"sort", "open_ide", "open_files", "open_terminal", "open_web", "filter", "clone"}
@@ -216,6 +224,22 @@ def compare_now(info: PackInfo | None, cfg: Config) -> str:
 def clone_list(jobs: list[CloneJob]) -> str:
     """The repos a confirmation lists, private ones marked: they clone only with access."""
     return "\n".join(f"{j.name}  (private: needs access)" if j.private else j.name for j in jobs)
+
+
+def setup_report(checks: list[setup_check.Check]) -> Text:
+    """What the setup check found, one line per need, with the fix under what does not work."""
+    lines = []
+    for c in checks:
+        mark = ("✓ ", "green") if c.ok else ("✗ ", "red")
+        lines.append(Text.assemble(mark, (c.name, "bold"), f"  {c.text}"))
+        if c.fix:
+            lines.append(Text(f"    {c.fix}", "yellow"))
+    return Text("\n").join(lines)
+
+
+def gh_problem_text(problem: str) -> str:
+    """Shown where PRs would be, when gh cannot ask for them."""
+    return f"No PRs to show: {problem}. Tools tab, Check the setup, says how to fix it."
 
 
 def tool_status(key: str, cfg: Config, entries: list[PackEntry], states: Iterable[RepoState]) -> str:
@@ -437,12 +461,61 @@ def pack_detail(entry: PackEntry, info: PackInfo, k: dict[str, str]) -> Renderab
     return Group(*lines)
 
 
-def repo_actions(st: RepoState, ide_off: bool = False) -> list[tuple[str, str, str, str | None]]:
+def pr_base(st: RepoState, org: str) -> Remote | None:
+    """The GitHub repo this checkout's PRs go to: the one the pack builds from, else the org's, else origin.
+    GitHub's own offer goes to the repo it was forked from, whose diff can be huge."""
+    remotes = [r for r in (st.origin, *st.remotes.values()) if r and r.slug]
+    pack_repo, org = st.pack_repo.lower(), org.lower()
+
+    def slugs(r: Remote) -> set[str]:
+        return {r.slug.lower(), ((st.canonical or "") if r == st.origin else "").lower()}
+
+    return (
+        next((r for r in remotes if pack_repo and pack_repo in slugs(r)), None)
+        or next((r for r in remotes if (r.owner or "").lower() == org), None)
+        or next(iter(remotes), None)
+    )
+
+
+def new_pr(st: RepoState, org: str) -> tuple[str, str] | None:
+    """(where it goes, url) of the page that opens a PR for the checked-out branch. None when it is not a pushed
+    branch of its own, or has a PR."""
+    br, base = st.current, pr_base(st, org)
+    pushed_to = st.remotes.get(st.remote_of(br) or "") if br else None
+    if not (base and pushed_to and pushed_to.slug and st.off_main) or br.gone or br.pr:
+        return None
+    head = br.upstream[len(pushed_to.name) + 1 :]
+    if head == st.tracked:  # follows main: not pushed under a name of its own
+        return None
+    slug = (st.canonical if base == st.origin else None) or base.slug
+    branch = quote(head, safe="/")
+    if pushed_to != base:
+        branch = f"{pushed_to.owner}:{pushed_to.repo}:{branch}"
+    url = f"https://github.com/{slug}/compare/{quote(st.tracked, safe='/')}...{branch}?expand=1"
+    return f"{slug} {st.tracked}", url
+
+
+def repo_page(st: RepoState) -> str | None:
+    return f"https://github.com/{st.slug}" if st.slug else None
+
+
+def web_page(st: RepoState, org: str) -> tuple[str, str | None]:
+    """What "Open in browser" does for a checkout: its branch's PR, else a new one, else the repo's page."""
+    pr = st.current.pr if st.current else None
+    if pr:
+        return f"Open PR #{pr.number}", pr.url
+    if found := new_pr(st, org):
+        return f"Open a new PR into {found[0]}", found[1]
+    return "Open on GitHub", repo_page(st)
+
+
+def repo_actions(st: RepoState, ide_off: bool = False, org: str = "") -> list[tuple[str, str, str, str | None]]:
     """(hotkey, id, label, reason it is unavailable) for the single-repo menu."""
     main = st.tracked or "main"
     merged = sum(1 for b in st.extra_branches if b.name != st.head and not b.keep and b.pr and b.pr.state == "MERGED")
     kept = sum(1 for b in st.branches if b.keep)
-    pr = st.current.pr if st.current else None
+    web, url = web_page(st, org)
+    no_github = None if st.slug else "no GitHub remote"
     if not st.off_main:
         no_switch = f"already on {main}" if st.tracked else "no main branch known"
     else:
@@ -457,7 +530,8 @@ def repo_actions(st: RepoState, ide_off: bool = False) -> list[tuple[str, str, s
         ("d", "cleanup", f"Delete merged branches ({merged})", None if merged else "none merged"),
         ("k", "keep", f"Protect branches from cleanup ({kept})", None),
         ("o", "ide", "Open in IntelliJ", "turned off in Settings" if ide_off else None),
-        ("w", "web", f"Open PR #{pr.number}" if pr else "Open on GitHub", None if st.slug else "no GitHub remote"),
+        ("w", "web", web, no_github),
+        *([] if url == repo_page(st) else [("g", "repo_page", "Open the repo on GitHub", no_github)]),
         ("e", "folder", "Open in file manager", None),
         ("t", "terminal", "Open terminal here", None),
         ("b", "main_branch", f"Set main branch (now {main})", None),

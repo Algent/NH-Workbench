@@ -39,6 +39,13 @@ working tree is never moved, switched to or deleted from elsewhere.
 A checkout whose `origin` is a fork kept only to push branches is matched to the pack through its other
 remote, and PRs are looked up in both repos.
 
+## Stopping
+
+Stop (`k`) starts no other repo, but git finishes the ones it is on: killed halfway it could leave a lock or half a
+checkout behind. Reading, asking GitHub and cloning are cut off at once, and a clone cut off is removed. A cleanup
+stopped while it switches repos to main deletes nothing. A stopped source mirror sync is completed by the next
+one. Jar downloads and updates of the tool run to their end.
+
 ## Built jars
 
 Only `*.jar` files directly in `build/libs` of checkouts with a remote in the org are deleted, for good (not to
