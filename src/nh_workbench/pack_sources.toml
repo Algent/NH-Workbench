@@ -1,5 +1,5 @@
 # Where the source of pack mods hosted outside the GTNewHorizons org lives.
-# Keys are the names used in DreamAssemblerXXL's manifests (case-insensitive).
+# Keys are the names in DreamAssemblerXXL's catalog (case-insensitive).
 # Override or extend in your config.toml under [pack.sources."<mod name>"].
 #   repo   = "owner/name"
 #   host   = forge the repo is on, when it is not github.com
@@ -73,11 +73,6 @@ note = "No source located (jar from 2015-04-03)."
 ["Mobs Info"]
 repo = "kuba6000/Mobs-Info"
 branch = "master"
-status = "active"
-
-["Salis Arcana"]
-repo = "rndmorris/Salis-Arcana"
-branch = "main"
 status = "active"
 
 ["TC-4-Tweaks"]

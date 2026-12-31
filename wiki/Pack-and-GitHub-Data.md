@@ -2,8 +2,13 @@
 
 ## Pack data
 
-Read from DreamAssemblerXXL's `master` on GitHub, at most once an hour (`pack --refresh` or Settings forces
-it): the daily manifest, the latest stable release, and the number of the last successful daily build.
+Read from [DreamAssemblerXXL](https://github.com/GTNewHorizons/DreamAssemblerXXL)'s `master`: the daily
+manifest, the latest stable release, the catalog of mods, and the number of the last successful daily build.
+The files needed are kept as a small git clone in the cache folder (about 1.5 MB), checked for changes at most
+once an hour (`pack --refresh` or Settings forces it). No GitHub token is needed.
+
+When GitHub cannot be reached, or DreamAssemblerXXL changes its files in a way this version cannot read, a
+warning says so and the last good data stays in use.
 
 The Daily and Release columns (`status --pack` on the command line) count commits as of your last fetch:
 

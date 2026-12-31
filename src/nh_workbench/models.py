@@ -235,3 +235,4 @@ class PackInfo:
     daily_build: int | None = None  # latest daily that built successfully
     daily_attempt: int | None = None  # latest daily that was started
     fetched: datetime | None = None
+    warning: str = ""  # why the data is an older copy

@@ -216,8 +216,11 @@ class Workbench:
                 self.notify(f"Searched all open PRs of {self.cfg.org}", "information")
 
     async def _load_pack(self, force: bool = False) -> None:
+        told = self.pack_info.warning if self.pack_info and not force else ""
         try:
             self.pack_info = await pack.load(self.cfg, force)
+            if self.pack_info.warning not in ("", told):  # once, not at every auto-refresh
+                self.notify(self.pack_info.warning, "warning")
         except pack.PackError as e:
             self.notify(str(e), "warning")
         if self.busy:  # half the repos are not scanned yet: the batch links them all when it ends

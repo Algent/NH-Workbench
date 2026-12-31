@@ -508,7 +508,7 @@ async def _run_sync(cfg: Config, root: Path, opts: Options, step: Step, minecraf
     step("Syncing repos", 0, total)
     report = await sync(info.entries, root, cfg.concurrency, opts.prune, advance)
     colours = {"cloned": "green", "updated": "cyan", "failed": "red"}
-    lines: list[tuple[str, str]] = []
+    lines: list[tuple[str, str]] = [("yellow", info.warning)] if info.warning else []
     for r in sorted(report.results, key=lambda r: r.target.folder.lower()):
         if r.kind in colours:
             branch = f" ({r.branch})" if r.branch and r.branch not in ("master", "main") else ""

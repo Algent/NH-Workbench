@@ -1,87 +1,24 @@
 import asyncio
-import gzip
-import json
 import logging
-import os
 import re
-import time
-import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import APP_NAME, git
+from . import APP_NAME, daxxl, git
 from .config import Config, cache_dir
+from .daxxl import COMPONENTS
 from .models import CloneJob, PackEntry, PackInfo, RepoState
 from .proc import Result
 
 log = logging.getLogger(__name__)
 
-_BASE = "https://raw.githubusercontent.com/GTNewHorizons/DreamAssemblerXXL/master/"
 _GITHUB_URL = re.compile(r"github\.com/([^/]+)/([^/#?]+?)(?:\.git)?(?:/tree/([^?#]+?))?/?$", re.IGNORECASE)
 _STABLE = re.compile(r"^\d+(\.\d+)+$")
-_SLIM_KEYS = ("name", "license", "source", "external_url", "repo_url", "private")
-# Repos every build pulls in besides the mods, kept apart from them in the asset index: the configs (with the quests,
-# scripts and txloader files), pinned per build by the manifest's "config", and the translations, always the latest.
-COMPONENTS = ("config", "translations")
-_MAX_AGE = 3600
-
-
-class PackError(Exception):
-    pass
-
-
 JAR_FOLDER = "_GTNH_Closed_Source"
-_JAR_KEYS = ("version_tag", "filename", "download_url")
-
-
-def _slim_mod(mod: dict) -> dict:
-    slim = {k: mod.get(k) for k in _SLIM_KEYS}
-    if mod.get("source"):  # hosted outside GitHub: remember where each version's jar comes from
-        slim["versions"] = [{k: v.get(k) for k in _JAR_KEYS} for v in mod.get("versions") or []]
-    return slim
-
-
-def _slim_assets(data: dict) -> dict:
-    # The asset index is ~16 MB because of per-version changelogs; keep only what is used here.
-    return {
-        "mods": [_slim_mod(mod) for mod in data["mods"]],
-        **{kind: {k: data[kind].get(k) for k in ("name", "repo_url")} for kind in COMPONENTS if data.get(kind)},
-        "latest_daily": data.get("latest_daily"),
-        "latest_successful_daily": data.get("latest_successful_daily"),
-    }
-
-
-def _cached_json(url: str, dest: Path, transform: Callable | None = None, force: bool = False):
-    etag_file = dest.with_name(dest.name + ".etag")
-    if force or not dest.exists() or time.time() - dest.stat().st_mtime > _MAX_AGE:
-        req = urllib.request.Request(url, headers={"User-Agent": APP_NAME, "Accept-Encoding": "gzip"})
-        if dest.exists() and etag_file.exists():
-            req.add_header("If-None-Match", etag_file.read_text(encoding="utf-8").strip())
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                body = resp.read()
-                if resp.headers.get("Content-Encoding") == "gzip":
-                    body = gzip.decompress(body)
-                data = json.loads(body)
-                etag = resp.headers.get("ETag")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(dest.name + ".tmp")
-            tmp.write_text(json.dumps(transform(data) if transform else data), encoding="utf-8")
-            tmp.replace(dest)
-            if etag:
-                etag_file.write_text(etag, encoding="utf-8")
-        except urllib.error.HTTPError as e:
-            if e.code != 304 or not dest.exists():
-                raise PackError(f"Could not download {url}: {e}") from e
-            os.utime(dest)
-        except (OSError, ValueError, KeyError) as e:
-            if not dest.exists():
-                raise PackError(f"Could not download {url}: {e}") from e
-            log.warning("Using cached %s, refresh failed: %s", dest.name, e)
-    return json.loads(dest.read_text(encoding="utf-8"))
+PackError = daxxl.DataError
 
 
 def parse_github_url(url: str | None) -> tuple[str | None, str | None]:
@@ -158,7 +95,7 @@ def build_entries(
     daily: dict, release: dict, assets: list[dict], sources: dict[str, dict], components: dict | None = None
 ) -> list[PackEntry]:
     """One entry per mod found in the daily build, the latest release, or both, plus the config and translations
-    repos (components: those entries of the asset index)."""
+    repos (components: their entries in the catalog)."""
     by_name = {a["name"].lower(): a for a in assets}
     entries: dict[str, PackEntry] = {}
     for manifest, field_name in ((daily, "version"), (release, "release_version")):
@@ -258,36 +195,29 @@ def link_local(entries: Iterable[PackEntry], states: Iterable[RepoState]) -> Non
             entry.local.daily, entry.local.release = entry.version, entry.release_version
 
 
-async def load(cfg: Config, force: bool = False) -> PackInfo:
-    cache = cache_dir()
-    for pattern in ("assets-slim.json*", "assets.json*", "assets-v2.json*"):  # cache layouts of earlier versions
+def _drop_old_cache(cache: Path) -> None:
+    """The files earlier versions of the tool downloaded one by one."""
+    for pattern in ("assets*.json*", "daily.json*", "modpack.json*", "release-*.json*"):
         for stale in cache.glob(pattern):
             stale.unlink(missing_ok=True)
 
-    def get(remote: str, local: str, transform: Callable | None = None):
-        return asyncio.to_thread(_cached_json, _BASE + remote, cache / local, transform, force)
 
-    daily, assets, modpack = await asyncio.gather(
-        get("releases/manifests/daily.json", "daily.json"),
-        get("gtnh-assets.json", "assets-v3.json", _slim_assets),
-        get("gtnh-modpack.json", "modpack.json"),
-    )
-    name = latest_release(modpack.get("releases", []))
-    release: dict = {}
-    if name:
-        try:
-            release = await get(f"releases/manifests/{name}.json", f"release-{name}.json")
-        except PackError as e:
-            log.warning("No manifest for release %s: %s", name, e)
+async def load(cfg: Config, force: bool = False) -> PackInfo:
+    data = await daxxl.load((name for name, source in cfg.sources.items() if source.get("closed")), force)
+    _drop_old_cache(cache_dir())
+    daily, counters = data.manifest("daily"), data.counters.get("daily", {})
+    name = latest_release(data.releases)
+    release = data.manifest(name) if name else {}
     return PackInfo(
-        entries=build_entries(daily, release, assets["mods"], cfg.sources, assets),
+        entries=build_entries(daily, release, list(data.mods.values()), cfg.sources, data.components),
         release=name or "",
         release_updated=_when(release.get("last_updated")),
         daily_config=daily.get("config", ""),
         daily_updated=_when(daily.get("last_updated")),
-        daily_build=assets.get("latest_successful_daily"),
-        daily_attempt=assets.get("latest_daily"),
-        fetched=datetime.fromtimestamp((cache / "daily.json").stat().st_mtime, UTC),
+        daily_build=counters.get("latest_successful"),
+        daily_attempt=counters.get("latest"),
+        fetched=data.fetched,
+        warning=data.warning,
     )
 
 

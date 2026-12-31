@@ -81,10 +81,17 @@ def _show(states: list[RepoState], shown: list[RepoState] | None = None, info: P
     out.print(render.summary(states))
 
 
+async def _load_info(cfg: Config, refresh: bool = False) -> PackInfo:
+    info = await pack.load(cfg, force=refresh)
+    if info.warning:
+        err.print(f"[yellow]{info.warning}")
+    return info
+
+
 async def _attach_pack(cfg: Config, states: list[RepoState], refresh: bool = False) -> PackInfo:
     """Load pack data and copy versions and release-branch progress onto the local repos."""
     with err.status("Loading pack data..."):
-        info = await pack.load(cfg, force=refresh)
+        info = await _load_info(cfg, refresh)
     pack.link_local(info.entries, states)
     branch = pack.release_branch(info.release) if info.release else ""
     await ops.pack_progress(states, branch, cfg.concurrency)
@@ -163,7 +170,7 @@ def prs(
         slugs = ops.local_slugs(states)
         if in_pack:
             with err.status("Loading pack data..."):
-                info = asyncio.run(pack.load(cfg))
+                info = asyncio.run(_load_info(cfg))
             pack.link_local(info.entries, states)
             pack_slugs = pack.pack_slugs(info.entries)
     if wanted:
@@ -378,7 +385,7 @@ def jars(ctx: typer.Context) -> None:
     cfg: Config = ctx.obj
 
     async def work() -> pack.JarReport:
-        info = await pack.load(cfg)
+        info = await _load_info(cfg)
         with err.status("Downloading jars..."):
             return await pack.download_closed(info.entries, cfg.root / pack.JAR_FOLDER)
 
@@ -404,7 +411,7 @@ def clone(
     cfg: Config = ctx.obj
 
     async def work() -> int:
-        entries = (await pack.load(cfg)).entries
+        entries = (await _load_info(cfg)).entries
         failed = 0
         for name in names:
             entry = pack.find(entries, name)

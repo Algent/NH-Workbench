@@ -430,26 +430,15 @@ async def test_closed_source_jars_are_downloaded_once(tmp_path):
     assert list(folder.glob("*.part")) == []
 
 
-def test_slim_assets_keeps_jar_locations_for_external_mods_only():
-    version = {"version_tag": "1", "filename": "a.jar", "download_url": "u", "changelog": "long text"}
-    data = {"mods": [{"name": "Ext", "source": "curse", "versions": [version]}, {"name": "Org", "versions": [version]}]}
-    ext, org = pack._slim_assets(data)["mods"]
-    assert ext["versions"] == [{"version_tag": "1", "filename": "a.jar", "download_url": "u"}]
-    assert "versions" not in org
-
-
 def test_config_and_translations_repos_are_pack_entries(tmp_path):
     url = "https://github.com/GTNewHorizons/"
-    data = {
-        "mods": [],
-        "config": {"name": "GT-New-Horizons-Modpack", "repo_url": url + "GT-New-Horizons-Modpack", "versions": [1]},
-        "translations": {"name": "GTNH-Translations", "repo_url": url + "GTNH-Translations", "versions": [1]},
+    components = {
+        "config": {"name": "GT-New-Horizons-Modpack", "repo_url": url + "GT-New-Horizons-Modpack"},
+        "translations": {"name": "GTNH-Translations", "repo_url": url + "GTNH-Translations"},
     }
-    slim = pack._slim_assets(data)
-    assert slim["config"] == {"name": "GT-New-Horizons-Modpack", "repo_url": url + "GT-New-Horizons-Modpack"}
     daily = {"config": "2.10.0-nightly", "github_mods": {"GT5-Unofficial": {"version": "5.09"}}}
     release = {"config": "2.9.2", "github_mods": {"GT5-Unofficial": {"version": "5.08"}}}
-    entries = {e.name: e for e in pack.build_entries(daily, release, [], {}, slim)}
+    entries = {e.name: e for e in pack.build_entries(daily, release, [], {}, components)}
 
     config, translations = entries["GT-New-Horizons-Modpack"], entries["GTNH-Translations"]
     assert (config.kind, config.version, config.release_version) == ("config", "2.10.0-nightly", "2.9.2")
@@ -458,7 +447,7 @@ def test_config_and_translations_repos_are_pack_entries(tmp_path):
         "latest",
         "latest",
     )
-    no_release = {e.name: e for e in pack.build_entries(daily, {}, [], {}, slim)}
+    no_release = {e.name: e for e in pack.build_entries(daily, {}, [], {}, components)}
     assert (no_release["GT-New-Horizons-Modpack"].release_version, no_release["GTNH-Translations"].release_version) == (
         "",
         "",

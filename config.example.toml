@@ -30,7 +30,7 @@ group = "reference"                    # override the automatic group
 [repos.SomeScratchRepo]
 ignore = true                          # never listed, fetched or pulled
 
-# Source of pack mods hosted outside the org, keyed by the name used in the daily manifest.
+# Source of pack mods hosted outside the org, keyed by the name the Pack tab shows.
 [pack.sources."Some External Mod"]
 repo = "owner/name"
 branch = "1.7.10"                      # only when it is not the repository default
