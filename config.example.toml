@@ -10,6 +10,7 @@
 # font_size = 11                       # desktop UI text size in points
 # refresh_fetch = false                # true: auto-refresh fetches every repo instead of only rescanning
 # pr_filters = ["local", "unreviewed"] # All PRs shows only: local, pack, unreviewed, stale (set with v)
+# compare = "experimental"             # second version column: release (default), previous_daily, 2.9.0-RC-2, none...
 # concurrency = 8                      # repos handled at the same time
 # prune = true                         # drop stale remote-tracking refs on fetch
 # ide_command = "C:/path/to/idea64.exe"  # false: no IDE actions at all

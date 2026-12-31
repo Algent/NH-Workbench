@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from nh_workbench import config, daxxl, pack
+from nh_workbench import config, daxxl, pack, render
 
 ORG = "https://github.com/GTNewHorizons/"
+RELEASES = ["2.8.4", "2.9.3", "2.9.0-RC-2", "2.9.9", "daily", "experimental"]  # 2.9.9: no manifest yet
 
 
 class Source:
@@ -27,17 +28,25 @@ class Source:
         self.mod("secret", "Secret", private=True, repo_url=ORG + "Secret")
         self.mod("thaumcraft", "Thaumcraft", external_url="https://www.curseforge.com/x")
         versions = [
-            {"version_tag": tag, "filename": f"tc-{tag}.jar", "origin": {"download_url": f"https://x.invalid/{tag}"}}
+            {
+                "version_tag": tag,
+                "filename": f"tc-{tag}.jar",
+                "sha256": "ab" * 32,
+                "origin": {"download_url": f"https://x.invalid/{tag}"},
+            }
             for tag in ("4.2.3.4", "4.2.3.5")
         ]
         self.write("catalog/versions/thaumcraft.jsonl", "\n".join(map(json.dumps, versions)) + "\n")
         self.write("catalog/versions/gt5-unofficial.jsonl", "not fetched")
         self.write("README.md", "not fetched")
-        self.write("gtnh-modpack.json", {"releases": ["2.8.4", "2.9.3", "2.9.9", "daily"]})  # 2.9.9: no manifest yet
+        self.write("gtnh-modpack.json", {"releases": RELEASES})
         self.write("automated-builds-metadata/daily.json", {"latest": 927, "latest_successful": 926})
         old = {"config": "2.8.4", "github_mods": {"GT5-Unofficial": {"version": "5.08"}}, "external_mods": {}}
         self.write("releases/manifests/2.8.4.json", old)
+        self.write("automated-builds-metadata/experimental.json", {"latest": 144, "latest_successful": 144})
         self.manifest("2.9.3", {"gt5-unofficial": "5.09"})
+        self.manifest("2.9.0-RC-2", {"gt5-unofficial": "5.08.9"})
+        self.manifest("experimental", {"gt5-unofficial": "6-pre", "only-experimental": "1"})
         self.daily("5.10")
 
     def write(self, name: str, content: dict | str) -> None:
@@ -98,12 +107,44 @@ async def test_pack_data_from_the_catalog(source, cfg):
     closed = entries["Thaumcraft"]
     assert (closed.kind, closed.status) == ("external", "closed")
     assert (closed.jar_name, closed.jar_url) == ("tc-4.2.3.5.jar", "https://x.invalid/4.2.3.5")
+    assert closed.jar_sha256 == "ab" * 32
     assert (info.release, info.daily_config, info.daily_build, info.daily_attempt) == ("2.9.3", "cfg-daily", 926, 927)
     assert entries["GT-New-Horizons-Modpack"].version == "cfg-daily" and info.fetched and not info.warning
 
     copy = daxxl.folder()
     assert [p.name for p in (copy / "catalog" / "versions").iterdir()] == ["thaumcraft.jsonl"]
     assert not (copy / "README.md").exists() and not old_cache.exists()
+
+
+async def test_compares_the_daily_with_another_build(source, cfg, tmp_path):
+    source.mod("only-experimental", "OnlyExperimental", repo_url=ORG + "OnlyExperimental")
+    source.commit()
+
+    async def versions(compare: str) -> tuple[dict[str, str], object]:
+        cfg.compare = compare
+        info = await pack.load(cfg)
+        return {e.name: e.compared for e in info.entries if e.kind != "translations"}, info
+
+    found, info = await versions("release")
+    assert found["GT5-Unofficial"] == "5.09" and info.compared is None and info.compared_name == "2.9.3"
+    assert [b.name for b in info.builds] == ["experimental", "2.9.3", "2.9.0-RC-2", "2.8.4"]
+
+    found, info = await versions("experimental")
+    assert (found["GT5-Unofficial"], found["OnlyExperimental"], found["Secret"]) == ("6-pre", "1", "")
+    assert found["GT-New-Horizons-Modpack"] == "cfg-experimental"
+    assert (info.compared.number, info.release) == (144, "2.9.3") and gt5(info) == "5.10"
+    assert render.pack_labels(info)["Compared"].startswith("Experimental (#144, ")
+    only = next(e for e in info.entries if e.name == "OnlyExperimental")
+    assert only.changed and not only.version and not only.release_version
+    for build in ("daily", "release"):  # cloning goes by the daily and the release, whatever is compared
+        assert "OnlyExperimental" not in {j.dest.name for j in pack.missing_jobs(info.entries, tmp_path, build=build)}
+
+    assert (await versions("2.8.4"))[0]["GT5-Unofficial"] == "5.08"
+    assert (await versions("2.9.0-rc-2"))[0]["GT5-Unofficial"] == "5.08.9"
+    found, info = await versions("none")
+    assert set(found.values()) == {""} and info.compared_hidden and info.compared_name == ""
+    found, info = await versions("2.9.0-RC-9")
+    assert found["GT5-Unofficial"] == "5.09" and info.warning.startswith("No build 2.9.0-RC-9")
 
 
 async def test_checked_once_an_hour_unless_forced(source, cfg):
@@ -163,6 +204,6 @@ async def test_a_damaged_copy_is_made_again(source, cfg, sandbox):
 
 async def test_manifests_up_to_2_8_4_list_names(source):
     data = await daxxl.load()
-    assert data.releases == ["2.8.4", "2.9.3", "daily"]
+    assert data.releases == [n for n in RELEASES if n != "2.9.9"]
     assert data.manifest("2.8.4")["github_mods"] == {"GT5-Unofficial": {"version": "5.08"}}
     assert data.manifest("daily")["external_mods"] == {"Thaumcraft": {"version": "4.2.3.5", "side": "BOTH"}}

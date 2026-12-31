@@ -21,7 +21,7 @@ on this computer.
 | My PRs | Your open PRs across GitHub, with review and CI state and the local branch they come from |
 | Reviews | Open PRs asking for your review personally (`t` adds the ones that reach you through a team) |
 | All PRs | Every open PR of the org, marked when you wrote it, are asked to review it, or reviewed it |
-| Pack | Every mod of the current daily and the latest release, and whether it is checked out |
+| Pack | Every mod of the current daily and the latest release (or [another build](Pack-and-GitHub-Data#the-two-version-columns)), and whether it is checked out |
 | Tools | spark profiles, clone missing repos, closed-source jars, [source mirror](Source-Mirror#in-the-apps), clean built jars, install the AI skill |
 
 The panel at the bottom gives details on the selected line: branches and their PRs, the last commit, and the
@@ -41,11 +41,12 @@ last repo done. In the Result column, repos it is on spin and repos still to do 
 | `f` / `p` | Fetch all / pull all where safe (`F` / `P`: selected repo only) |
 | `r` | Rescan. On My PRs and Reviews: refresh them from GitHub. On All PRs: search GitHub again |
 | `m` | Switch repos parked on a merged PR branch back to main |
-| `d` | Delete merged branches |
+| `d` | Delete merged branches. Pack tab: only the mods whose two versions differ |
 | `o` / `w` | Open in IntelliJ / open the PR or GitHub page |
 | `e` / `T` | Open the selected repo in the file manager / in a new terminal window |
 | `t` | Reviews: show team requests. All PRs: show drafts |
 | `v` | All PRs: show only some PRs (see below) |
+| `b` | Repo tabs and Pack: the build the second version column shows, or hide it |
 | `c` | Pack tab: clone the selected mod. PR tabs: check out the PR in its local repo |
 | `C` / `L` | Open the config folder / the logs and cache folder |
 | `x` | Settings |

@@ -112,12 +112,12 @@ async def pack_progress(states: Iterable[RepoState], release_branch: str = "", l
     """Measure each repo against the pack, as of the last fetch.
 
     daily_ahead: commits on main that the version in the daily lacks (merged, not in a daily yet).
-    release_ahead / release_commits: what the release branch gained since the released version.
-    release_delta: commits on main since the released version (how far a backport has to reach).
+    release_ahead / release_commits: what the release branch gained since the compared version.
+    compared_delta: commits on main since the compared version (how far a backport has to reach).
     """
 
     async def one(st: RepoState) -> None:
-        st.daily_ahead = st.release_ahead = st.release_delta = None
+        st.daily_ahead = st.release_ahead = st.compared_delta = None
         st.release_commits = []
         if not st.tracked:
             return
@@ -125,11 +125,13 @@ async def pack_progress(states: Iterable[RepoState], release_branch: str = "", l
         upstream = main.upstream if main and main.upstream and not main.gone else f"origin/{st.tracked}"
         if st.daily:
             st.daily_ahead = await git.commits_not_in(st.path, f"refs/tags/{st.daily}", f"refs/remotes/{upstream}")
-        if st.release:
-            st.release_delta = await git.commits_not_in(st.path, f"refs/tags/{st.release}", f"refs/remotes/{upstream}")
-        if st.release and release_branch in st.release_branches:
+        if st.compared:
+            st.compared_delta = await git.commits_not_in(
+                st.path, f"refs/tags/{st.compared}", f"refs/remotes/{upstream}"
+            )
+        if st.compared and release_branch in st.release_branches:
             tip = f"refs/remotes/origin/{release_branch}"
-            subjects = await git.subjects_between(st.path, f"refs/tags/{st.release}", tip)
+            subjects = await git.subjects_between(st.path, f"refs/tags/{st.compared}", tip)
             if subjects is not None:
                 st.release_ahead, st.release_commits = len(subjects), subjects
 

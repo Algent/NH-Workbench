@@ -1,5 +1,5 @@
 import asyncio
-import logging
+import hashlib
 import re
 import urllib.request
 from collections.abc import Iterable
@@ -10,13 +10,12 @@ from pathlib import Path
 from . import APP_NAME, daxxl, git
 from .config import Config, cache_dir
 from .daxxl import COMPONENTS
-from .models import CloneJob, PackEntry, PackInfo, RepoState
+from .models import Build, CloneJob, PackEntry, PackInfo, RepoState
 from .proc import Result
-
-log = logging.getLogger(__name__)
 
 _GITHUB_URL = re.compile(r"github\.com/([^/]+)/([^/#?]+?)(?:\.git)?(?:/tree/([^?#]+?))?/?$", re.IGNORECASE)
 _STABLE = re.compile(r"^\d+(\.\d+)+$")
+_VERSION = re.compile(r"^\d+(\.\d+)+(-|$)")
 JAR_FOLDER = "_GTNH_Closed_Source"
 PackError = daxxl.DataError
 
@@ -34,8 +33,8 @@ def latest_release(names: Iterable[str]) -> str | None:
 
 
 def release_branch(release: str) -> str:
-    """Maintenance branch of a release in the mod repos: 2.9.0 -> release/2.9.x."""
-    return "release/" + ".".join(release.split(".")[:2]) + ".x"
+    """Maintenance branch of a release in the mod repos: 2.9.0 -> release/2.9.x, "" for a rolling build."""
+    return "release/" + ".".join(release.split(".")[:2]) + ".x" if _VERSION.match(release) else ""
 
 
 def _when(value: str | None) -> datetime | None:
@@ -75,30 +74,38 @@ def _new_entry(name: str, kind: str, asset: dict, source: dict) -> PackEntry:
     )
 
 
-def _component_entry(kind: str, asset: dict, daily: dict, release: dict) -> PackEntry:
+def _component_entry(kind: str, asset: dict, daily: dict, release: dict, compared: dict) -> PackEntry:
     repo, _ = parse_github_url(asset.get("repo_url"))
+    manifests = (daily, release, compared)
     if kind == "config":
-        version, release_version = daily.get("config", ""), release.get("config", "")
+        version, release_version, in_compared = (m.get("config", "") for m in manifests)
     else:  # not pinned: each build takes the newest translation of every language
-        version, release_version = ("latest" if m else "" for m in (daily, release))
+        version, release_version, in_compared = ("latest" if m else "" for m in manifests)
     return PackEntry(
         name=asset["name"],
         kind=kind,
         version=version,
         release_version=release_version,
+        compared=in_compared,
         repo=repo or f"GTNewHorizons/{asset['name']}",
         url=asset.get("repo_url"),
     )
 
 
 def build_entries(
-    daily: dict, release: dict, assets: list[dict], sources: dict[str, dict], components: dict | None = None
+    daily: dict,
+    release: dict,
+    assets: list[dict],
+    sources: dict[str, dict],
+    components: dict | None = None,
+    compared: dict | None = None,
 ) -> list[PackEntry]:
-    """One entry per mod found in the daily build, the latest release, or both, plus the config and translations
-    repos (components: their entries in the catalog)."""
+    """One entry per mod found in the daily build, the latest release or the build compared with (None: the
+    release), plus the config and translations repos (components: their entries in the catalog)."""
+    compared = release if compared is None else compared
     by_name = {a["name"].lower(): a for a in assets}
     entries: dict[str, PackEntry] = {}
-    for manifest, field_name in ((daily, "version"), (release, "release_version")):
+    for manifest, field_name in ((daily, "version"), (release, "release_version"), (compared, "compared")):
         for kind in ("github", "external"):
             for name, info in manifest.get(f"{kind}_mods", {}).items():
                 key = name.lower()
@@ -112,10 +119,11 @@ def build_entries(
         if jar:
             entry.jar_url = jar["download_url"]
             entry.jar_name = jar.get("filename") or jar["download_url"].rpartition("/")[2]
+            entry.jar_sha256 = jar.get("sha256") or ""
     for kind in COMPONENTS:
         asset = (components or {}).get(kind)
         if asset and asset.get("name") and asset["name"].lower() not in entries:
-            entries[asset["name"].lower()] = _component_entry(kind, asset, daily, release)
+            entries[asset["name"].lower()] = _component_entry(kind, asset, daily, release, compared)
     return sorted(entries.values(), key=lambda e: e.name.lower())
 
 
@@ -132,18 +140,22 @@ class JarReport:
 
 
 def _download_jar(entry: PackEntry, folder: Path) -> str:
-    return download_file(entry.jar_url, folder / Path(entry.jar_name).name)
+    return download_file(entry.jar_url, folder / Path(entry.jar_name).name, entry.jar_sha256)
 
 
-def download_file(url: str, dest: Path) -> str:
-    """Returns "present", "downloaded" or an error text. Never overwrites an existing file."""
+def download_file(url: str, dest: Path, sha256: str = "") -> str:
+    """Returns "present", "downloaded" or an error text. Never overwrites an existing file, nor keeps one that does
+    not match the checksum."""
     if dest.exists():
         return "present"
     tmp = dest.with_name(dest.name + ".part")
     try:
         req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
         with urllib.request.urlopen(req, timeout=120) as resp:
-            tmp.write_bytes(resp.read())
+            content = resp.read()
+        if sha256 and hashlib.sha256(content).hexdigest() != sha256.lower():
+            return "not the file DreamAssemblerXXL lists (its checksum differs)"
+        tmp.write_bytes(content)
         tmp.replace(dest)
     except (OSError, ValueError) as e:
         tmp.unlink(missing_ok=True)
@@ -155,7 +167,7 @@ async def download_closed(entries: Iterable[PackEntry], folder: Path) -> JarRepo
     """Fetch the jars of mods without public source, from where DreamAssemblerXXL gets them."""
     report = JarReport()
     folder.mkdir(parents=True, exist_ok=True)
-    closed = [e for e in entries if e.closed]
+    closed = [e for e in entries if e.closed and (e.version or e.release_version)]
     results = await asyncio.gather(
         *(asyncio.to_thread(_download_jar, e, folder) if e.jar_url else _no_jar() for e in closed)
     )
@@ -178,7 +190,7 @@ def link_local(entries: Iterable[PackEntry], states: Iterable[RepoState]) -> Non
     states = list(states)
     by_key: dict[str, RepoState] = {}
     for st in states:
-        st.daily = st.release = ""
+        st.daily = st.release = st.compared = ""
         renamed = f"github.com/{st.canonical}".lower() if st.canonical else None
         for key in (git.remote_key(st.origin.url) if st.origin else None, renamed):
             if key:
@@ -192,7 +204,8 @@ def link_local(entries: Iterable[PackEntry], states: Iterable[RepoState]) -> Non
     for entry in entries:
         entry.local = by_key.get(entry.key or "")
         if entry.local:
-            entry.local.daily, entry.local.release = entry.version, entry.release_version
+            st = entry.local
+            st.daily, st.release, st.compared = entry.version, entry.release_version, entry.compared
 
 
 def _drop_old_cache(cache: Path) -> None:
@@ -202,14 +215,38 @@ def _drop_old_cache(cache: Path) -> None:
             stale.unlink(missing_ok=True)
 
 
+def _builds(data: daxxl.Data) -> list[Build]:
+    """The builds the daily can be compared with: the rolling ones, then the versions, newest first."""
+    names = [n for n in ("experimental", "previous_daily") if n in data.releases]
+    names += sorted((n for n in data.releases if _VERSION.match(n)), key=_version_key, reverse=True)
+    builds = []
+    for name in names:
+        manifest, number = data.manifest(name), data.counters.get(name, {}).get("latest_successful")
+        builds.append(Build(name, manifest.get("config", ""), _when(manifest.get("last_updated")), number))
+    return builds
+
+
+def _version_key(name: str) -> tuple:
+    """2.9.0-beta-1 < 2.9.0-RC-1 < 2.9.0 < 2.9.1."""
+    numbers, _, pre = name.partition("-")
+    kind, _, n = pre.lower().partition("-")
+    return tuple(int(part) for part in numbers.split(".")), not pre, kind, int(n) if n.isdigit() else 0
+
+
 async def load(cfg: Config, force: bool = False) -> PackInfo:
     data = await daxxl.load((name for name, source in cfg.sources.items() if source.get("closed")), force)
     _drop_old_cache(cache_dir())
     daily, counters = data.manifest("daily"), data.counters.get("daily", {})
     name = latest_release(data.releases)
     release = data.manifest(name) if name else {}
+    builds, warning = _builds(data), data.warning
+    hidden = cfg.compare == "none"
+    build = next((b for b in builds if b.name.lower() == cfg.compare.lower()), None)
+    if build is None and not hidden and cfg.compare != "release":
+        warning = "\n".join(filter(None, (warning, f"No build {cfg.compare} to compare with: showing the release")))
+    compared = {} if hidden else data.manifest(build.name) if build else release
     return PackInfo(
-        entries=build_entries(daily, release, list(data.mods.values()), cfg.sources, data.components),
+        entries=build_entries(daily, release, list(data.mods.values()), cfg.sources, data.components, compared),
         release=name or "",
         release_updated=_when(release.get("last_updated")),
         daily_config=daily.get("config", ""),
@@ -217,7 +254,10 @@ async def load(cfg: Config, force: bool = False) -> PackInfo:
         daily_build=counters.get("latest_successful"),
         daily_attempt=counters.get("latest"),
         fetched=data.fetched,
-        warning=data.warning,
+        warning=warning,
+        builds=builds,
+        compared=build,
+        compared_hidden=hidden,
     )
 
 

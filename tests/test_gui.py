@@ -150,7 +150,14 @@ def test_toolbar_follows_the_tab(window):
 
     assert shown() == {"fetch", "pull", "to_main", "cleanup", "rescan", "open_web", "open_ide"}
     window.select_view("pack")
-    assert shown() == {"rescan", "clone", "open_web", "open_ide"}  # what the TUI's footer shows on Pack
+    assert shown() == {
+        "rescan",
+        "compare",
+        "toggle_changed",
+        "clone",
+        "open_web",
+        "open_ide",
+    }  # what the TUI's footer shows on Pack
     window.select_view("mine")
     assert shown() == {"reload_prs", "open_web", "checkout"}  # no IntelliJ: o/m is not checked out here
     window.select_view("reviews")
@@ -379,9 +386,9 @@ def test_spark_window(window, monkeypatch):
 
     asked = []
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
-    monkeypatch.setattr(spark, "summary", lambda p, name, thread, windows, *a: "summary\n  12.5%  1.2s  a.B.tick")
+    monkeypatch.setattr(spark, "summary", lambda p, name, thread, windows, *a, **k: "summary\n  12.5%  1.2s  a.B.tick")
     monkeypatch.setattr(
-        spark, "focus_report", lambda p, name, method, up, *a: asked.append((method, up)) or f"report of {method}"
+        spark, "focus_report", lambda p, name, method, up, *a, **k: asked.append((method, up)) or f"report of {method}"
     )
     window._open_tool("spark")
     sw = window.spark_window
@@ -416,8 +423,8 @@ def test_spark_keys_come_from_settings(window, monkeypatch):
 
     asked = []
     monkeypatch.setattr(spark, "load", lambda source, refresh=False: (spark.parse(profile_bytes()), "abc"))
-    monkeypatch.setattr(spark, "summary", lambda p, name, thread, windows, *a: "summary\n  12.5%  1.2s  a.B.tick")
-    monkeypatch.setattr(spark, "focus_report", lambda p, name, method, up, *a: asked.append(up) or "report")
+    monkeypatch.setattr(spark, "summary", lambda p, name, thread, windows, *a, **k: "summary\n  12.5%  1.2s  a.B.tick")
+    monkeypatch.setattr(spark, "focus_report", lambda p, name, method, up, *a, **k: asked.append(up) or "report")
     window.cfg.keys["spark_callers"] = "K"
     window._open_tool("spark")
     sw = window.spark_window
@@ -439,6 +446,79 @@ def test_spark_keys_come_from_settings(window, monkeypatch):
         assert "Y: copy for an LLM" in sw.hint.text() and sw.copy_button.text().endswith("(Y)")
     finally:
         sw.close()
+
+
+def test_second_version_column_follows_the_build_picked(window, sandbox, monkeypatch, tmp_path):
+    from pack_samples import compared_pack
+
+    from nh_workbench import config
+    from nh_workbench.gui_settings import SettingsDialog
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "config_path", lambda: path)
+    config.save_setting(("root",), str(sandbox.root), path)
+    monkeypatch.setattr(pack, "load", compared_pack)
+    loaded(window)
+    window.refresh_pack()
+    wait_for(lambda: {e.name for e in window.pack.source.rows} == {"Same", "Moved"} and not window.running)
+    window.select_view("pack")
+    at = gui.PACK_COLUMNS.index("Compared")
+    names = lambda: [window.pack.proxy.index(r, 0).data() for r in range(window.pack.proxy.rowCount())]  # noqa: E731
+    window.pack.setFocus()
+    QTest.keyClick(window.pack, Qt.Key.Key_D)  # d: only changed
+    assert names() == ["Moved"]
+
+    window.set_compare("experimental")
+    wait_for(lambda: window.pack.source.headers[at] == "Experimental (#144, 11d)")
+    assert names() == ["Same"] and window.repos.source.headers[gui.REPO_COLUMNS.index("Compared")] == "Experimental"
+    assert "#144 exp-cfg · 11d ago (older than the daily)" in window.detail.toPlainText()
+
+    dialog = SettingsDialog(window)
+    assert dialog.compare.currentData() == "experimental" and dialog.changes() == []
+    dialog.compare.setCurrentIndex(dialog.compare.findData("none"))
+    dialog.accept()
+    wait_for(lambda: window.pack.isColumnHidden(at))
+    assert window.repos.isColumnHidden(gui.REPO_COLUMNS.index("Compared")) and not window.pack.dragged
+    assert names() == ["Moved", "Same"] and not window.tab_actions["toggle_changed"].isEnabled()
+    assert config.load(path=path).compare == "none"
+
+    opened = []
+
+    def pick(menu, where):
+        opened.append([a.data() for a in menu.actions() if a.isChecked()])
+        return next(a for a in menu.actions() if a.data() == "release")
+
+    monkeypatch.setattr(gui.KeyMenu, "exec", pick)
+    window.select_view("mine")
+    window._pick_compare()  # nothing to compare there
+    window.select_view("all")
+    QTest.keyClick(window.repos, Qt.Key.Key_B)  # not on this tab's toolbar, the key works all the same
+    assert opened == [["none"]]
+    window.select_view("pack")
+    wait_for(lambda: not window.pack.isColumnHidden(at))
+    assert names() == ["Moved"] and "compare" not in path.read_text(encoding="utf-8")
+
+
+def test_starting_with_the_column_hidden_still_fits_the_others(window, sandbox):
+    sandbox.cfg.compare = "none"
+    w = gui.MainWindow(sandbox.cfg)
+    try:
+        w.show()
+        loaded(w)
+        QApplication.processEvents()
+        assert w.repos.isColumnHidden(gui.REPO_COLUMNS.index("Compared")) and not w.repos.dragged
+    finally:
+        w.close()
+
+
+def test_filter_box_stays_on_the_toolbar(window):
+    loaded(window)
+    window.show()
+    wait_for(window.isVisible)
+    for view in gui.VIEW_KEYS:
+        window.select_view(view)
+        QApplication.processEvents()
+        assert window.filter.isVisible() == (view != "tools"), view  # else pushed off a toolbar that is too full
 
 
 def test_updates_keep_the_selected_line(window):

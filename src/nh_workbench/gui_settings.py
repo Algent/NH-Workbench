@@ -221,6 +221,13 @@ class SettingsDialog(QDialog):
         checkouts.addRow("Repo folder", _row(self.root, change_root))
         checkouts.addRow("Clone over", _row(self.protocol, QWidget()))
 
+        self.compare = QComboBox()
+        for _, value, label in views.compare_choices(owner.wb.pack_info, cfg):
+            self.compare.addItem(label, value)
+        self.compare.setCurrentIndex(self.compare.findData(views.compare_value(owner.wb.pack_info, cfg)))
+        self.compare.setToolTip("Next to the daily's version on the repo tabs and Pack; the toolbar changes it too")
+        checkouts.addRow("Compare the daily with", _row(self.compare, QWidget()))
+
         self.minutes = QSpinBox()
         self.minutes.setRange(0, 24 * 60)
         self.minutes.setSuffix(" min")
@@ -379,6 +386,9 @@ class SettingsDialog(QDialog):
             out.append((("root",), root))
         if self.protocol.currentData() != cfg.clone_protocol:
             out.append((("clone_protocol",), self.protocol.currentData()))
+        compare = self.compare.currentData()
+        if compare and compare != views.compare_value(self.owner.wb.pack_info, cfg):
+            out.append((("compare",), None if compare == "release" else compare))
         if self.minutes.value() != cfg.refresh_minutes:
             out.append((("refresh_minutes",), self.minutes.value()))
         if self.fetch.isChecked() != cfg.refresh_fetch:

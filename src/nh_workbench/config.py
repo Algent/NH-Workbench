@@ -42,6 +42,7 @@ class Config:
     theme: str = ""  # the UI's theme (picked in the command palette), empty: Textual's default
     font_size: int = 0  # the desktop UI's text size in points, 0: its default
     pr_filters: tuple[str, ...] = ()  # filters on the All PRs tab, see github.PR_FILTERS
+    compare: str = "release"  # what the second version column shows: release, none (hidden) or a build's name
     ide_command: str | None = None
     ide_off: bool = False  # ide_command = false: no IDE actions at all
     cleanup_to_main: bool = True  # cleanup offers branches still checked out, switching to main first
@@ -181,6 +182,7 @@ def load(root: Path | None = None, path: Path | None = None) -> Config:
             clone_protocol="https" if str(data.get("clone_protocol", "ssh")).lower() == "https" else "ssh",
             refresh_fetch=bool(data.get("refresh_fetch", False)),
             pr_filters=tuple(str(f) for f in data.get("pr_filters", ())),
+            compare=str(data.get("compare") or "release"),
             theme=str(data.get("theme", "")),
             font_size=max(0, int(data.get("font_size", 0))),
             ide_command=ide if isinstance(ide := data.get("ide_command"), str) and ide else None,

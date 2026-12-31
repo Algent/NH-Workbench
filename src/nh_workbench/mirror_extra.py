@@ -178,10 +178,14 @@ async def sync_closed(entries: Iterable[PackEntry], root: Path) -> ClosedReport:
     sources jars into its src/ and delete jars of versions it no longer ships. src/ is otherwise left alone."""
     folder = root / CLOSED
     folder.mkdir(parents=True, exist_ok=True)
+    entries = list(entries)
     files, missing = closed_files(entries)
     report = ClosedReport(failed=[f"{name}: no download known for this version" for name in missing])
     names = sorted(files)
-    results = await asyncio.gather(*(asyncio.to_thread(pack.download_file, files[n], folder / n) for n in names))
+    sums = {Path(e.jar_name).name: e.jar_sha256 for e in entries}
+    results = await asyncio.gather(
+        *(asyncio.to_thread(pack.download_file, files[n], folder / n, sums.get(n, "")) for n in names)
+    )
     for name, result in zip(names, results, strict=True):
         if result == "present":
             report.present += 1

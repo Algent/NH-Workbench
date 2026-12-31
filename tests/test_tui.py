@@ -1352,3 +1352,49 @@ async def _mirror_status(app, pilot) -> str:
     table.move_cursor(row=table.get_row_index("mirror"))
     await pilot.pause()
     return detail_text(app)
+
+
+async def test_second_version_column_follows_the_build_picked(sandbox, offline, monkeypatch, tmp_path):
+    from pack_samples import compared_pack
+
+    from nh_workbench import config
+
+    cfg_file = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "config_path", lambda: cfg_file)
+    config.save_setting(("root",), str(sandbox.root), cfg_file)
+    monkeypatch.setattr(pack, "load", compared_pack)
+    app = RepoApp(sandbox.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await settle(app, pilot)
+        repos, mods = app.query_one("#repos", DataTable), app.query_one("#pack", DataTable)
+
+        def headers(table) -> list[str]:
+            return [str(c.label) for c in table.columns.values()]
+
+        assert headers(repos)[5:7] == ["Daily", "Release"]
+        app.query_one(Tabs).active = "view-pack"
+        await settle(app, pilot)
+        assert headers(mods)[2:4] == ["Daily (#836)", "Release (2.9.0)"]
+        await pilot.press("down")
+        assert app._selected_entry().name == "Moved" and mods.row_count == 2
+
+        await pilot.press("b", "e")
+        await settle(app, pilot)
+        assert headers(mods)[3] == "Experimental (#144, 11d)" and headers(repos)[6] == "Experimental"
+        assert app.cfg.compare == "experimental" and app._selected_entry().name == "Moved"  # the line stays selected
+        await pilot.press("d")
+        assert mods.row_count == 1 and mods.get_row("Same")[3].plain == "2-pre"
+
+        await pilot.press("x", "v", "n")  # from Settings: hide it
+        await settle(app, pilot)
+        assert headers(mods) == ["Mod", "Kind", "Daily (#836)", "Local", "Source"] and mods.row_count == 2
+        app.query_one(Tabs).active = "view-all"
+        await settle(app, pilot)
+        assert headers(repos)[5:7] == ["Daily", "Result"]
+        await pilot.press("r")  # the rows still fit the columns
+        await settle(app, pilot)
+        assert repos.row_count == 1 and len(repos.get_row(str(sandbox.work))) == len(repos.columns)
+
+        await pilot.press("b", "r")
+        await settle(app, pilot)
+        assert headers(repos)[6] == "Release" and "compare" not in cfg_file.read_text(encoding="utf-8")

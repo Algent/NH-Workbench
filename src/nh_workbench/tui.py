@@ -5,7 +5,7 @@ desktop UI. `nh-workbench web` serves this same UI in a browser tab.
 """
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -56,6 +56,9 @@ from .views import (
     cleanup_body,
     clone_choices,
     clone_list,
+    compare_choices,
+    compare_now,
+    compare_value,
     local_branch,
     mine_detail,
     mirror_agent_actions,
@@ -229,6 +232,7 @@ class ExtrasMenu(MenuScreen):
             ("f", "refresh_fetch", f"Fetch during auto-refresh (now {'on' if cfg.refresh_fetch else 'off'})", None),
             ("i", "ide", f"IntelliJ launcher (now {ide_now})", None),
             ("s", "protocol", f"Clone over {other} (now {cfg.clone_protocol.upper()})", None),
+            ("v", "compare", f"Second version column (now {compare_now(info, cfg)})", None),
             ("r", "refresh", "Refresh pack data now (otherwise hourly)", None),
             ("o", "root", "Change the repo folder", None),
             ("u", "unhide", f"Show a hidden repo again ({len(cfg.hidden)})", None if cfg.hidden else "none hidden"),
@@ -326,6 +330,8 @@ class RepoApp(App[None]):
         Binding("m", "to_main", "To main", id="to_main"),
         Binding("d", "cleanup", "Cleanup", id="cleanup"),
         Binding("c", "clone", "Clone", id="clone"),
+        Binding("b", "compare", "Compare with", id="compare"),
+        Binding("d", "toggle_changed", "Only changed", id="toggle_changed"),
         Binding("c", "checkout", "Check out", id="checkout"),
         Binding("s", "sort", "Sort", id="sort"),
         Binding("t", "toggle_team", "Team reviews", id="toggle_team"),
@@ -358,7 +364,9 @@ class RepoApp(App[None]):
         self.last_loaded = time.monotonic()
         self.view = "all"
         self.needle = ""
-        self.pack_labelled: PackInfo | None = None  # the pack data the Pack tab's headers name
+        self.changed_only = False  # Pack tab: only the mods whose two versions differ
+        self.headers: dict[str, list[tuple[str, str]]] = {}  # table -> its (column, header) with the version columns
+        self.kept_key: str | None = None  # the selected line of a table whose columns were just rebuilt
         # The batch in progress, for the strip above the footer and the marks in the Result column.
         self.progress_label = ""
         self.progress_count = (0, 0)  # done, total
@@ -433,9 +441,8 @@ class RepoApp(App[None]):
 
     def on_mount(self) -> None:
         self.query_one(Tabs).can_focus = False
+        self._set_version_columns()
         layout = (
-            ("#repos", REPO_COLUMNS),
-            ("#pack", PACK_COLUMNS),
             ("#reviews", render.REVIEW_COLUMNS),
             ("#mine", render.MINE_COLUMNS),
             ("#org", render.ORG_COLUMNS),
@@ -529,14 +536,26 @@ class RepoApp(App[None]):
         return org_mark(item, self.mine, self.reviews, self.org.reviewed if self.org else set())
 
     def _on_change(self, *_lists) -> None:
-        if self.pack_info is not self.pack_labelled:  # rebuild the headers so they name the daily and the release
-            self.pack_labelled = self.pack_info
-            table = self.query_one("#pack", DataTable)
-            labels = render.pack_labels(self.pack_info)
-            table.clear(columns=True)
-            for column in PACK_COLUMNS:
-                table.add_column(labels.get(column, column), key=column)
+        self._set_version_columns()
         self._refresh()
+
+    def _set_version_columns(self) -> None:
+        """Name the version columns after the builds they show, without the second one when it is hidden."""
+        for table_id, columns in (("#repos", REPO_COLUMNS), ("#pack", PACK_COLUMNS)):
+            labels = render.pack_labels(self.pack_info, short=table_id == "#repos")
+            headers = [(c, labels.get(c, c)) for c in self._shown(columns, columns)]
+            if headers == self.headers.get(table_id):
+                continue
+            self.headers[table_id] = headers
+            table = self.query_one(table_id, DataTable)
+            if table is self._table():
+                self.kept_key = self._cursor_key()
+            table.clear(columns=True)
+            for column, label in headers:
+                table.add_column(label, key=column)
+
+    def _shown(self, columns: tuple[str, ...], cells: Iterable) -> list:
+        return render.shown_cells(columns, cells, self.cfg.compare == "none")
 
     def _on_progress(self, label: str, done: int, total: int) -> None:
         strip = self.query_one("#progress")
@@ -589,7 +608,7 @@ class RepoApp(App[None]):
             self.marks[key] = mark.plain
         else:
             self.marks.pop(key, None)
-        return cells
+        return self._shown(REPO_COLUMNS, cells)
 
     def _mark_rows(self) -> None:
         """Bring the marks up to date: started repos spin, finished ones get their result back."""
@@ -646,7 +665,8 @@ class RepoApp(App[None]):
         return next((e for e in self.entries if e.name == key), None) if self.view == "pack" else None
 
     def _fill(self, table: DataTable, rows: list[tuple[str, list[Text]]]) -> None:
-        selected = self._cursor_key() if table is self._table() else None
+        selected = (self._cursor_key() or self.kept_key) if table is self._table() else None
+        self.kept_key = None
         table.clear()
         for key, cells in rows:
             table.add_row(*cells, key=key)
@@ -660,7 +680,7 @@ class RepoApp(App[None]):
         if self.progress_label:
             self.last_done = st.name
         if key in table.rows:
-            for column, cell in zip(REPO_COLUMNS, self._cells(st), strict=True):
+            for column, cell in zip(self._shown(REPO_COLUMNS, REPO_COLUMNS), self._cells(st), strict=True):
                 table.update_cell(key, column, cell, update_width=True)
 
     def _refresh(self) -> None:
@@ -695,8 +715,11 @@ class RepoApp(App[None]):
             rows = [(key, [Text(name, "bold"), Text(what)]) for key, name, what, _ in TOOLS]
             self._fill(self.query_one("#tools", DataTable), rows)
         elif self.view == "pack":
-            shown = [e for e in self.entries if self.needle in e.name.lower()]
-            self._fill(self.query_one("#pack", DataTable), [(e.name, render.pack_row(e)) for e in shown])
+            shown = [
+                e for e in self.entries if self.needle in e.name.lower() and (e.changed or not self._only_changed())
+            ]
+            rows = [(e.name, self._shown(PACK_COLUMNS, render.pack_row(e))) for e in shown]
+            self._fill(self.query_one("#pack", DataTable), rows)
         else:
             wanted = VIEWS[self.view][1]
             shown = [st for st in states if wanted(st) and self.needle in st.name.lower()]
@@ -711,6 +734,8 @@ class RepoApp(App[None]):
                 order += f", only {' and '.join(only)}" if only else ""
         else:
             order = "" if self.sort == "name" else f"  ·  sorted by {SORTS[self.sort][0]}"
+            if self.view == "pack" and self._only_changed():
+                order = "  ·  only mods whose two versions differ"
         self.sub_title = f"{self.cfg.root}  ·  {render.summary(states).plain}{order}"
         self._update_detail()
 
@@ -1044,6 +1069,38 @@ class RepoApp(App[None]):
                 return
             self._refresh()
 
+    @work(group="dialog")
+    async def action_compare(self) -> None:
+        """Pick the build the second version column shows."""
+        if not self._modal():
+            await self._pick_compare()
+
+    async def _pick_compare(self) -> None:
+        now = compare_value(self.pack_info, self.cfg)
+        actions = [
+            (key, value, f"{'●' if value == now else '○'} {label}", None)
+            for key, value, label in compare_choices(self.pack_info, self.cfg)
+        ]
+        info = Text("Next to the daily's version, on the repo tabs and Pack", "dim")
+        choice = await self.push_screen_wait(MenuScreen(Text("Compare the daily with", "bold"), actions, info))
+        if not choice or choice == now:
+            return
+        value = None if choice == "release" else choice
+        if self._save_setting(("compare",), value, rescan=False, quiet=True):
+            await self.wb.compare()
+
+    def _only_changed(self) -> bool:
+        return self.changed_only and self.cfg.compare != "none"
+
+    def action_toggle_changed(self) -> None:
+        if self._modal() or self.view != "pack":
+            return
+        if self.cfg.compare == "none":
+            self.notify(f"Nothing to compare with: {keys.hint(self.cfg, 'compare')} picks a build", severity="warning")
+            return
+        self.changed_only = not self.changed_only
+        self._refresh()
+
     def action_toggle_drafts(self) -> None:
         if not self._modal() and self.view == "org":
             self.org_drafts = not self.org_drafts
@@ -1154,6 +1211,8 @@ class RepoApp(App[None]):
             self.notify("Refreshing pack data...")
             await self.wb.refresh_pack()
             self.notify("Pack data refreshed")
+        elif choice == "compare":
+            await self._pick_compare()
         elif choice in ("config", "logs"):
             self.action_open_folder(choice)
         elif choice == "update":

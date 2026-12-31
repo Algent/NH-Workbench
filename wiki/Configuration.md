@@ -27,6 +27,7 @@ Linux follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` when set. Folders from befo
 | `font_size` | `11` | Text size of the desktop UI, in points |
 | `refresh_fetch` | `false` | Auto-refresh fetches every repo instead of only rescanning |
 | `pr_filters` | none | All PRs filters, set with `v`: `local`, `pack`, `unreviewed`, `stale` |
+| `compare` | `release` | The second version column, set with `b`: `release`, `experimental`, `previous_daily`, a version such as `2.9.0-RC-2`, or `none` to hide it |
 | `concurrency` | `8` | Repos handled at the same time |
 | `prune` | `true` | Drop stale remote-tracking refs on fetch |
 | `ide_command` | found automatically | IntelliJ launcher; `false` hides the IDE actions |
@@ -36,7 +37,7 @@ Linux follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` when set. Folders from befo
 
 `[keys]` maps an action to its letter in both UIs, `[shortcuts]` to its desktop shortcut (`""` for none). Set from
 Settings, Keys in either UI, which refuses clashes. Actions: `fetch`, `fetch_one`, `pull`, `pull_one`, `to_main`,
-`cleanup`, `rescan`, `reload_prs`, `reload_org`, `clone`, `checkout`, `toggle_team`, `toggle_drafts`, `pr_filters`,
+`cleanup`, `rescan`, `reload_prs`, `reload_org`, `compare`, `toggle_changed`, `clone`, `checkout`, `toggle_team`, `toggle_drafts`, `pr_filters`,
 `open_web`, `open_ide`, `open_files`, `open_terminal`, `filter`, `sort`, `extras` (Settings), `open_config`,
 `open_logs`, `quit`.
 

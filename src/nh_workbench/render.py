@@ -133,40 +133,42 @@ def daily_text(st: RepoState) -> Text:
     return text
 
 
-def release_text(st: RepoState) -> Text:
-    """Released version, plus how many commits the release branch gained since."""
-    text = version_text(st.release) if st.in_pack else Text("")
+def compared_text(st: RepoState) -> Text:
+    """Version in the compared build, plus how many commits its release branch gained since."""
+    text = version_text(st.compared) if st.in_pack else Text("")
     if st.release_ahead:
         text.append(f" +{st.release_ahead}", "bold cyan")
-    if st.release_delta:
-        text.append(f" Δ{st.release_delta}", delta_style(st.release_delta))
+    if st.compared_delta:
+        text.append(f" Δ{st.compared_delta}", delta_style(st.compared_delta))
     return text
 
 
 def delta_style(n: int) -> str:
-    """Main's distance from the release: the further, the harder a backport."""
+    """Main's distance from the compared build: the further, the harder a backport."""
     return "red" if n >= 100 else "yellow" if n >= 20 else "dim"
 
 
-def repo_table(states: Iterable[RepoState], release: str | None = None) -> Table:
-    """One line per repo. Pass the release name to add the Daily and release version columns."""
+def repo_table(states: Iterable[RepoState], info: PackInfo | None = None) -> Table:
+    """One line per repo. Pass the pack data to add the version columns."""
     states = list(states)
     notes = any(st.note for st in states)
     groups = len({st.group for st in states}) > 1
     table = Table(box=None, pad_edge=False, header_style="bold")
     for column in ("Repo", *(["Group"] if groups else []), "Branch", "State", "Sync"):
         table.add_column(column, no_wrap=True)
-    if release is not None:
-        table.add_column("Daily", no_wrap=True)
-        table.add_column(release or "Release", no_wrap=True)
+    two = info is not None and not info.compared_hidden
+    if info:
+        labels = pack_labels(info)
+        for column in ("Daily", "Compared") if two else ("Daily",):
+            table.add_column(labels[column], no_wrap=True)
     if notes:
         table.add_column("Result", no_wrap=True)
     table.add_column("Last commit", no_wrap=True, overflow="ellipsis")
     for st in states:
         row = [name_text(st), *([Text(st.group, "dim")] if groups else [])]
         row += [branch_text(st), state_text(st), sync_text(st)]
-        if release is not None:
-            row += [daily_text(st), release_text(st)]
+        if info:
+            row += [daily_text(st), compared_text(st)] if two else [daily_text(st)]
         if notes:
             row.append(note_text(st.note))
         table.add_row(*row, last_text(st))
@@ -327,14 +329,14 @@ def pack_row(entry: PackEntry, width: int = 56) -> list[Text]:
         Text(clip(entry.name, max(36, width)), "bold"),
         Text(entry.kind, KIND_STYLE.get(entry.kind, "")),
         version_text(entry.version),
-        release_text(entry.local) if entry.local else version_text(entry.release_version),
+        compared_text(entry.local) if entry.local else version_text(entry.compared),
         pack_status_text(entry),
         Text(clip(source or (entry.url or ""), width), "dim"),
     ]
 
 
 def pack_header(info: PackInfo) -> Text:
-    """Which daily and which release the pack data describes, and how fresh it is."""
+    """Which daily, release and compared build the pack data describes, and how fresh it is."""
     text = Text.assemble((f"Daily #{info.daily_build}" if info.daily_build else "Daily", "bold"))
     text.append(f" {info.daily_config}").append(f" · {ago(info.daily_updated)} ago", "dim")
     if info.daily_attempt and info.daily_attempt != info.daily_build:
@@ -342,22 +344,55 @@ def pack_header(info: PackInfo) -> Text:
     if info.release:
         text.append("   ").append(f"Release {info.release}", "bold")
         text.append(f" · {ago(info.release_updated)} ago", "dim")
+    if info.compared and info.compared.name != info.release:
+        build = info.compared
+        text.append("   ").append(build_title(build.name) + (f" #{build.number}" if build.number else ""), "bold")
+        text.append(f" {build.config}").append(f" · {ago(build.updated)} ago", "dim")
+        if behind_daily(info):
+            text.append(" (older than the daily)", "yellow")
     return text.append(f"   checked {ago(info.fetched)} ago", "dim")
 
 
-def pack_labels(info: PackInfo | None) -> dict[str, str]:
-    """Headers of the two version columns, naming the daily build and the release they describe."""
-    daily = f"Daily (#{info.daily_build})" if info and info.daily_build else "Daily"
-    release = f"Release ({info.release})" if info and info.release else "Release"
-    return {"Daily": daily, "Release": release}
+_BUILD_TITLES = {"release": "Release", "experimental": "Experimental", "previous_daily": "Previous daily"}
+
+
+def build_title(name: str) -> str:
+    return _BUILD_TITLES.get(name, name)
+
+
+def behind_daily(info: PackInfo) -> bool:
+    """The experimental, built by hand, is older than the daily: what it was made to try may be long merged."""
+    build = info.compared
+    if not build or build.name != "experimental" or not build.updated or not info.daily_updated:
+        return False
+    return build.updated < info.daily_updated
+
+
+def pack_labels(info: PackInfo | None, short: bool = False) -> dict[str, str]:
+    """Headers of the two version columns, naming the builds they describe (short: without their numbers)."""
+    build = info.compared if info else None
+    if build and build.name != info.release:
+        title = build_title(build.name)
+        details = [f"#{build.number}" if build.number else "", ago(build.updated)]
+        compared = title if short or title == build.name else f"{title} ({', '.join(filter(None, details))})"
+    else:
+        compared = f"Release ({info.release})" if info and info.release and not short else "Release"
+    daily = f"Daily (#{info.daily_build})" if info and info.daily_build and not short else "Daily"
+    return {"Daily": daily, "Compared": compared}
 
 
 def pack_table(entries: Iterable[PackEntry], info: PackInfo | None = None) -> Table:
     labels = pack_labels(info)
+    hidden = info is not None and info.compared_hidden
+    columns = ("Mod", "Kind", "Daily", "Compared", "Local", "Source")
     table = Table(box=None, pad_edge=False, header_style="bold")
-    for column in ("Mod", "Kind", labels["Daily"], labels["Release"], "Local"):
-        table.add_column(column, no_wrap=True)
-    table.add_column("Source", no_wrap=True, overflow="ellipsis")
+    for column in shown_cells(columns, columns, hidden):
+        table.add_column(labels.get(column, column), no_wrap=True, overflow="ellipsis")
     for entry in entries:
-        table.add_row(*pack_row(entry))
+        table.add_row(*shown_cells(columns, pack_row(entry), hidden))
     return table
+
+
+def shown_cells(columns: tuple[str, ...], cells: Iterable, hidden: bool) -> list:
+    """The cells of a row (or its headers), without the second version column's when it is hidden."""
+    return [cell for column, cell in zip(columns, cells, strict=True) if column != "Compared" or not hidden]

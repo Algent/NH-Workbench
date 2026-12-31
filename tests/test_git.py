@@ -237,11 +237,11 @@ async def test_release_branch_progress(sandbox):
     await ops.pack_progress([st], branch)
     assert st.release_ahead is None and st.daily_ahead is None  # not known to be in the pack
 
-    st.release = "1.2.0"
+    st.compared = "1.2.0"
     await ops.pack_progress([st], branch)
     assert st.release_ahead == 2 and st.release_commits == ["backport-2", "backport-1"]
 
-    st.release = "9.9.9"  # version whose tag does not exist here
+    st.compared = "9.9.9"  # version whose tag does not exist here
     await ops.pack_progress([st], branch)
     assert st.release_ahead is None and st.release_commits == []
 
@@ -253,12 +253,12 @@ async def test_release_branch_progress(sandbox):
     st.daily = "1.2.0"
     await ops.pack_progress([st])
     assert st.daily_ahead == 2 and st.behind == 2  # counted on origin/master, the checkout itself is behind
-    assert st.release_delta is None
+    assert st.compared_delta is None
 
-    st.release = "1.2.0"
+    st.compared = "1.2.0"
     await ops.pack_progress([st])
-    assert st.release_delta == 2  # main moved two commits past the released tag
-    assert "Δ2" in render.release_text(st).plain
+    assert st.compared_delta == 2  # main moved two commits past the released tag
+    assert "Δ2" in render.compared_text(st).plain
 
 
 async def test_delete_branch_checks_tip(sandbox):

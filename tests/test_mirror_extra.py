@@ -33,7 +33,7 @@ def test_closed_files_take_deobf_builds_from_the_maven():
 
 
 async def test_sync_closed_downloads_unpacks_and_drops_old_jars(tmp_path, monkeypatch):
-    def fake_download(url: str, dest: Path) -> str:
+    def fake_download(url: str, dest: Path, sha256: str = "") -> str:
         if dest.exists():
             return "present"
         with zipfile.ZipFile(dest, "w") as z:

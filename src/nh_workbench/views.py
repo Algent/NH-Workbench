@@ -46,8 +46,8 @@ REPO_ONLY_ACTIONS = {"fetch", "pull", "to_main", "cleanup"}  # hidden on the Rev
 # views with their own table; the rest share #repos
 TABLES = {"pack": "#pack", "reviews": "#reviews", "mine": "#mine", "org": "#org", "tools": "#tools"}
 PR_VIEWS = ("reviews", "mine", "org")  # views listing pull requests rather than repos
-REPO_COLUMNS = ("Repo", "Group", "Branch", "State", "Sync", "Daily", "Release", "Result", "Last commit")
-PACK_COLUMNS = ("Mod", "Kind", "Daily", "Release", "Local", "Source")
+REPO_COLUMNS = ("Repo", "Group", "Branch", "State", "Sync", "Daily", "Compared", "Result", "Last commit")
+PACK_COLUMNS = ("Mod", "Kind", "Daily", "Compared", "Local", "Source")
 TOOL_COLUMNS = ("Tool", "What it does")
 # (key, name, what it does, longer help for the detail pane)
 TOOLS = [
@@ -178,6 +178,41 @@ def clone_choices(
     return actions, picks
 
 
+def compare_choices(info: PackInfo | None, cfg: Config) -> list[tuple[str, str, str]]:
+    """What the second version column can show: (key, value of the compare setting, label)."""
+    builds = {b.name: b for b in info.builds} if info else {}
+
+    def label(name: str, title: str) -> str:
+        build = builds.get(name)
+        if not build:
+            return title
+        return f"{title}{f' #{build.number}' if build.number else ''}  ({render.ago(build.updated)} ago)"
+
+    release = info.release if info else ""
+    choices = [
+        ("r", "release", label(release, f"Latest release{f' {release}' if release else ''}")),
+        ("e", "experimental", label("experimental", "Experimental")),
+        ("p", "previous_daily", label("previous_daily", "Previous daily: what the last one changed")),
+        ("n", "none", "Nothing: hide the column"),
+    ]
+    versions = [n for n in builds if n not in ("experimental", "previous_daily", release)]
+    if cfg.compare in versions[9:]:  # set in the config file: listed too
+        versions = [*versions[:8], cfg.compare]
+    return choices + [(str(i), name, label(name, name)) for i, name in enumerate(versions[:9], 1)]
+
+
+def compare_value(info: PackInfo | None, cfg: Config) -> str:
+    """The choice in use: a build that is gone, or the latest release by its number, is the release."""
+    if cfg.compare == "none" or info is None:
+        return cfg.compare
+    return info.compared.name if info.compared and info.compared.name != info.release else "release"
+
+
+def compare_now(info: PackInfo | None, cfg: Config) -> str:
+    value = compare_value(info, cfg)
+    return "hidden" if value == "none" else render.build_title(value).lower()
+
+
 def clone_list(jobs: list[CloneJob]) -> str:
     """The repos a confirmation lists, private ones marked: they clone only with access."""
     return "\n".join(f"{j.name}  (private: needs access)" if j.private else j.name for j in jobs)
@@ -266,8 +301,10 @@ def action_shown(action: str, view: str, ide_off: bool = False, repo_selected: b
         return view not in TABLES
     if action == "sort":
         return view != "pack"
-    if action == "clone":
+    if action in ("clone", "toggle_changed"):
         return view == "pack"
+    if action == "compare":
+        return view not in PR_VIEWS and view != "tools"
     if action == "checkout":
         return view in PR_VIEWS
     if action == "toggle_team":
@@ -295,27 +332,30 @@ def repo_cells(st: RepoState, width: int = 48) -> list[Text]:
         render.state_text(st),
         render.sync_text(st),
         render.daily_text(st),
-        render.release_text(st),
+        render.compared_text(st),
         render.note_text(st.note),
         render.last_text(st, width),
     ]
 
 
 def pack_line(st: RepoState, info: PackInfo) -> Text:
-    """Where a checkout stands in the pack: daily version, released version, release branch activity."""
+    """Where a checkout stands in the pack: daily version, compared version, release branch activity."""
     text = Text.assemble(("pack  ", "dim"), "daily ", (st.daily or "—", "bold"))
     if st.daily_ahead:
         text.append(f" (+{st.daily_ahead} on {st.tracked} since)", "cyan")
-    text.append(f"   {info.release or 'release'} ").append(st.release or "—", "bold")
-    branch = pack.release_branch(info.release) if info.release else ""
-    if branch in st.release_branches and st.release:
+    if info.compared_hidden:
+        return text
+    name = info.compared_name
+    text.append(f"   {render.build_title(name).lower() or 'release'} ").append(st.compared or "—", "bold")
+    branch = pack.release_branch(name)
+    if branch in st.release_branches and st.compared:
         if st.release_ahead is None:
-            text.append(f"   {branch}: tag {st.release} not found locally", "dim")
+            text.append(f"   {branch}: tag {st.compared} not found locally", "dim")
         else:
             style = "cyan" if st.release_ahead else "dim"
-            text.append(f"   {branch}: {st.release_ahead} commits since {st.release}", style)
-    if st.release_delta:
-        text.append(f"   {st.tracked}: Δ{st.release_delta} since {st.release}", render.delta_style(st.release_delta))
+            text.append(f"   {branch}: {st.release_ahead} commits since {st.compared}", style)
+    if st.compared_delta:
+        text.append(f"   {st.tracked}: Δ{st.compared_delta} since {st.compared}", render.delta_style(st.compared_delta))
     return text
 
 
@@ -383,6 +423,8 @@ def mine_detail(item: ReviewItem, local: tuple[RepoState, str] | None, k: dict[s
 def pack_detail(entry: PackEntry, info: PackInfo, k: dict[str, str]) -> RenderableType:
     release = f"{info.release or 'release'} {entry.release_version or '—'}"
     versions = f"  {entry.kind}  daily {entry.version or '—'}  {release}"
+    if info.compared and info.compared.name != info.release:
+        versions += f"  {render.build_title(info.compared.name).lower()} {entry.compared or '—'}"
     lines = [render.pack_header(info), Text.assemble((entry.name, "bold"), versions)]
     lines.append(Text(f"licence: {entry.license or 'unknown'}   {entry.url or ''}", "dim"))
     if entry.dev_status or entry.note:

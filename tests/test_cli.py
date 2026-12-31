@@ -2,7 +2,7 @@ import time
 
 from typer.testing import CliRunner
 
-from nh_workbench import github
+from nh_workbench import github, pack
 from nh_workbench.cli import app
 from nh_workbench.models import PrInfo, ReviewItem
 
@@ -43,3 +43,23 @@ def test_prs_rejects_bad_options(sandbox):
     runner = CliRunner()
     assert runner.invoke(app, ["--root", str(sandbox.root), "prs", "--mine", "--org"]).exit_code == 2
     assert runner.invoke(app, ["--root", str(sandbox.root), "prs", "--sort", "size"]).exit_code == 2
+
+
+def test_pack_compares_with_the_build_asked_for(sandbox, monkeypatch):
+    from pack_samples import compared_pack
+
+    async def no_prs(states):
+        return github.PrData()
+
+    monkeypatch.setattr(github, "fetch_prs", no_prs)
+    monkeypatch.setattr(pack, "load", compared_pack)
+
+    def run(*args: str):
+        return CliRunner(env={"COLUMNS": "250"}).invoke(app, ["--root", str(sandbox.root), *args])
+
+    out = run("pack", "--compare", "experimental", "--changed").output
+    assert "Experimental (#144, 11d)" in out and "2-pre" in out and "Moved" not in out
+    out = run("pack", "--compare", "none").output
+    assert "Moved" in out and "Release (2.9.0)" not in out
+    assert run("pack", "--compare", "none", "--changed").exit_code == 2
+    assert "Experimental (#144, 11d)" in run("status", "--compare", "experimental").output

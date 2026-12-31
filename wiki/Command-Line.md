@@ -4,14 +4,14 @@
 
 | Command | What it does |
 |---|---|
-| `nh-workbench status [--off-main] [--behind] [--dirty] [--group G] [--fetch] [--pack]` | One line per repo |
+| `nh-workbench status [--off-main] [--behind] [--dirty] [--group G] [--fetch] [--pack] [--compare BUILD]` | One line per repo |
 | `nh-workbench fetch` | Fetch every repo, move nothing |
 | `nh-workbench pull [--dry-run]` | Fetch, then fast-forward main where safe |
 | `nh-workbench to-main` | Switch repos parked on a merged PR branch back to main, then fast-forward |
 | `nh-workbench branches [--cleanup]` | Local branches and their PR; optionally delete merged ones |
 | `nh-workbench reviews [--team]` | Open PRs waiting on your review |
 | `nh-workbench prs [--mine \| --org] [--sort small\|large\|repo] [--max-size N] [--local] [--pack] [--unreviewed] [--stale]` | Review requests, your PRs or the org's, sorted and filtered like the UI (`--help` for more) |
-| `nh-workbench pack [--missing] [--refresh]` | Pack mods and whether they are checked out |
+| `nh-workbench pack [--missing] [--refresh] [--compare BUILD] [--changed]` | Pack mods and whether they are checked out; `--changed`: only those whose [two versions](Pack-and-GitHub-Data#the-two-version-columns) differ |
 | `nh-workbench clone NAME...` | Clone pack mods into the root |
 | `nh-workbench jars` | Download the jars of closed-source pack mods |
 | `nh-workbench mirror sync [--path PATH] [--prune] [--adopt] [--no-closed] [--no-minecraft] [--refresh-minecraft]` | Bring the [source mirror](Source-Mirror) in line with the daily |

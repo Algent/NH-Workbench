@@ -20,6 +20,8 @@ ACTIONS = [
     KeyAction("rescan", "Rescan", "r", "F5"),
     KeyAction("reload_prs", "Refresh from GitHub (My PRs, Reviews)", "r", "F5"),
     KeyAction("reload_org", "Search again (All PRs)", "r", "F5"),
+    KeyAction("compare", "Compare with (second version column)", "b", "Ctrl+Shift+B"),
+    KeyAction("toggle_changed", "Only changed (Pack)", "d", "Ctrl+Shift+N"),
     KeyAction("clone", "Clone (Pack)", "c", "Ctrl+Shift+C"),
     KeyAction("checkout", "Check out (PR tabs)", "c", "Ctrl+Shift+K"),
     KeyAction("toggle_team", "Team reviews (Reviews)", "t", "Ctrl+Shift+T"),

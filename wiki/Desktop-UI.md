@@ -28,6 +28,8 @@ under the list shows the selected line's details, as in the terminal UI, and can
 divider.
 
 Columns size themselves to their contents until you drag one. Clicking a header sorts by that column.
+Right-clicking a header picks the build the
+[second version column](Pack-and-GitHub-Data#the-two-version-columns) shows, or hides it.
 
 ## Actions
 
@@ -46,7 +48,7 @@ Columns size themselves to their contents until you drag one. Clicking a header 
 ## Keys
 
 The terminal UI's [keys](Terminal-UI#keys) work the same way, on the same tabs: `f`, `p`, `F`, `P`, `r`, `m`,
-`d`, `o`, `w`, `c`, `t`, `v`, `s`, `/`, `Tab`, `x`, `q`. The menus answer to their letters too. Besides those:
+`d`, `o`, `w`, `c`, `t`, `v`, `b`, `s`, `/`, `Tab`, `x`, `q`. The menus answer to their letters too. Besides those:
 
 | Key | Action |
 |---|---|

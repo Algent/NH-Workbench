@@ -10,18 +10,33 @@ once an hour (`pack --refresh` or Settings forces it). No GitHub token is needed
 When GitHub cannot be reached, or DreamAssemblerXXL changes its files in a way this version cannot read, a
 warning says so and the last good data stays in use.
 
-The Daily and Release columns (`status --pack` on the command line) count commits as of your last fetch:
+### The two version columns
+
+The first is always the daily. The second shows the latest release, or the build picked with `b` (also in
+Settings, in the desktop UI by right-clicking the headers, and with `--compare` on the command line):
+
+- the latest release
+- the experimental: built by hand, so often older than the daily, which the pack line then says
+- the previous daily: what the last one changed
+- any other version with a manifest, betas and RCs included
+- nothing: the column is hidden
+
+Cloning, the closed-source jars and the [source mirror](Source-Mirror) keep going by the daily and the latest
+release. On the Pack tab, `d` lists only the mods whose two versions differ.
+
+Both columns (`status --pack` on the command line) count commits as of your last fetch:
 
 - `1.9.0 +3` in Daily: main has 3 commits the daily's version lacks (merged, not in a daily yet).
-- `1.8.18 +2` in Release: the `release/<major>.<minor>.x` branch has 2 commits since that version's tag.
-- `Δ17` in Release: main has 17 commits since that tag; the higher, the harder a backport.
+- `1.8.18 +2` in the second one: the `release/<major>.<minor>.x` branch has 2 commits since that version's tag.
+- `Δ17` in the second one: main has 17 commits since that tag; the higher, the harder a backport.
 
 Besides the mods, the list has the two other repos every build pulls in: GT-New-Horizons-Modpack (kind
 `config`: configs, quests, scripts, txloader files), at the version each manifest pins, and GTNH-Translations
 (kind `translations`), shown as `latest` because builds take the newest translation of every language.
 
 Closed-source mods: `nh-workbench jars` (or the Tools tab) downloads their jars into `_GTNH_Closed_Source`
-under the root, where DreamAssemblerXXL expects them. Jars already there are left alone.
+under the root, where DreamAssemblerXXL expects them. Jars already there are left alone, and a download that
+does not match the checksum in DreamAssemblerXXL's catalog is refused.
 
 Pack mods outside the org: see [Configuration](Configuration#pack-mods-outside-the-org).
 

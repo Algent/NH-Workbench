@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 from nh_workbench import git, github, ops, pack, render
@@ -262,7 +263,7 @@ def test_pack_header():
     from datetime import UTC, datetime, timedelta
 
     from nh_workbench import render
-    from nh_workbench.models import PackInfo
+    from nh_workbench.models import Build, PackInfo
 
     now = datetime.now(UTC)
     info = PackInfo(
@@ -274,6 +275,9 @@ def test_pack_header():
         daily_attempt=836,
         fetched=now - timedelta(minutes=12),
     )
+    assert render.repo_table([], info).columns[4].header == "Daily (#835)"
+    info.compared = Build("experimental", "exp-cfg", now - timedelta(days=11), 144)
+    assert "Experimental #144 exp-cfg · 11d ago (older than the daily)" in render.pack_header(info).plain
     text = render.pack_header(info).plain
     assert "Daily #835 2.10.0-nightly · 5h ago" in text and "#836 did not succeed" in text
     assert "Release 2.9.0 · 2w ago" in text and "checked 12m ago" in text
@@ -394,6 +398,20 @@ async def test_graphql_retries_once_but_not_without_gh(monkeypatch):
 
     monkeypatch.setattr(github, "run", missing)
     assert await github._graphql("query { x }") == (None, "gh CLI not found") and len(calls) == 1
+
+
+def test_version_order_and_release_branch():
+    names = ["2.9.0-beta-3", "2.9.0", "2.10.0-beta-1", "2.9.0-RC-2", "2.9.0-RC-10", "2.8.4"]
+    ordered = ["2.10.0-beta-1", "2.9.0", "2.9.0-RC-10", "2.9.0-RC-2", "2.9.0-beta-3", "2.8.4"]
+    assert sorted(names, key=pack._version_key, reverse=True) == ordered
+    assert pack.release_branch("2.9.0-RC-2") == "release/2.9.x" and pack.release_branch("experimental") == ""
+
+
+def test_downloads_are_checked_against_the_catalog(tmp_path):
+    jar, dest = tmp_path / "a.jar", tmp_path / "out.jar"
+    jar.write_bytes(b"jar bytes")
+    assert "checksum" in pack.download_file(jar.as_uri(), dest, "00" * 32) and not dest.exists()
+    assert pack.download_file(jar.as_uri(), dest, hashlib.sha256(b"jar bytes").hexdigest().upper()) == "downloaded"
 
 
 async def test_closed_source_jars_are_downloaded_once(tmp_path):

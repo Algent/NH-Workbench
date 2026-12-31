@@ -123,9 +123,9 @@ class Workbench:
                     github.attach([st], self.prs)
                     old = self.states.get(str(st.path))
                     if old:  # keep the pack columns steady until they are recomputed after the batch
-                        st.daily, st.release, st.release_ahead = old.daily, old.release, old.release_ahead
-                        st.daily_ahead, st.release_commits = old.daily_ahead, old.release_commits
-                        st.release_delta = old.release_delta
+                        st.daily, st.release, st.compared = old.daily, old.release, old.compared
+                        st.daily_ahead, st.release_ahead = old.daily_ahead, old.release_ahead
+                        st.release_commits, st.compared_delta = old.release_commits, old.compared_delta
                     self.states[str(st.path)] = st
                     self.on_repo(st)
                     self.on_progress(label, done, len(paths))
@@ -234,6 +234,11 @@ class Workbench:
         async with self.job():
             await self._load_pack(force=True)
 
+    async def compare(self) -> None:
+        """The second version column shows another build now (cfg.compare): read it from the copy here."""
+        async with self.job():
+            await self._load_pack()
+
     async def _relink(self, paths: list[Path] | None = None) -> None:
         """Copy pack versions onto the repos, and recount release-branch commits for the given ones."""
         if not self.pack_info:
@@ -241,7 +246,7 @@ class Workbench:
         pack.link_local(self.pack_info.entries, self.states.values())
         keys = self.states if paths is None else [str(p) for p in paths]
         states = [self.states[k] for k in keys if k in self.states]
-        branch = pack.release_branch(self.pack_info.release) if self.pack_info.release else ""
+        branch = pack.release_branch(self.pack_info.compared_name)
         await ops.pack_progress(states, branch, self.cfg.concurrency)
 
     # --- actions -------------------------------------------------------------

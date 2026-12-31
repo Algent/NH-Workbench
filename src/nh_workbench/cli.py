@@ -74,11 +74,17 @@ async def _each(cfg: Config, label: str, worker: Callable[[Path], Awaitable[Repo
 
 
 def _show(states: list[RepoState], shown: list[RepoState] | None = None, info: PackInfo | None = None) -> None:
-    out.print(render.repo_table(states if shown is None else shown, release=info.release if info else None))
+    out.print(render.repo_table(states if shown is None else shown, info))
     out.print()
     if info:
         out.print(render.pack_header(info))
     out.print(render.summary(states))
+
+
+COMPARE_HELP = (
+    "What the second version column shows: release (the latest), experimental, previous_daily, a version such as"
+    " 2.9.0-RC-2, or none. Default: compare in the config file."
+)
 
 
 async def _load_info(cfg: Config, refresh: bool = False) -> PackInfo:
@@ -93,8 +99,7 @@ async def _attach_pack(cfg: Config, states: list[RepoState], refresh: bool = Fal
     with err.status("Loading pack data..."):
         info = await _load_info(cfg, refresh)
     pack.link_local(info.entries, states)
-    branch = pack.release_branch(info.release) if info.release else ""
-    await ops.pack_progress(states, branch, cfg.concurrency)
+    await ops.pack_progress(states, pack.release_branch(info.compared_name), cfg.concurrency)
     return info
 
 
@@ -215,9 +220,12 @@ def status(
     with_pack: Annotated[
         bool, typer.Option("--pack", help="Add the version in the daily and in the latest release.")
     ] = False,
+    compare: Annotated[str | None, typer.Option("--compare", help=COMPARE_HELP)] = None,
 ) -> None:
     """One line per repo: branch, working tree state, ahead/behind, last commit."""
     cfg: Config = ctx.obj
+    cfg.compare = compare or cfg.compare
+    with_pack = with_pack or compare is not None
     worker = ops.fetch_repo if fetch else ops.scan_repo
 
     async def collect() -> tuple[list[RepoState], PackInfo | None]:
@@ -357,23 +365,32 @@ def pack_command(
     refresh: Annotated[
         bool, typer.Option("--refresh", help="Re-download pack data now (otherwise at most once an hour).")
     ] = False,
+    compare: Annotated[str | None, typer.Option("--compare", help=COMPARE_HELP)] = None,
+    changed: Annotated[bool, typer.Option("--changed", help="Only mods whose two versions differ.")] = False,
 ) -> None:
     """Mods of the current daily and the latest release, and whether you have them checked out."""
     cfg: Config = ctx.obj
+    cfg.compare = compare or cfg.compare
+    if changed and cfg.compare == "none":
+        err.print("[red]--changed needs a build to compare with: add --compare release")
+        raise typer.Exit(2)
     try:
         info, states = asyncio.run(_load_pack(cfg, refresh))
     except pack.PackError as e:
         err.print(f"[bold red]{e}")
         raise typer.Exit(1) from e
     entries = info.entries
-    out.print(render.pack_table([e for e in entries if not missing or not e.local], info))
+    out.print(
+        render.pack_table([e for e in entries if (not missing or not e.local) and (not changed or e.changed)], info)
+    )
     out.print()
     out.print(render.pack_header(info))
     counts = {s: sum(1 for e in entries if e.status == s) for s in ("cloned", "missing", "closed", "unknown")}
     daily = sum(1 for e in entries if e.version)
+    only_release = sum(1 for e in entries if e.release_version and not e.version)
     extra = sum(1 for st in states if not st.in_pack)
     out.print(
-        f"[dim]{daily} mods in daily, {len(entries) - daily} only in {info.release or 'the release'} · "
+        f"[dim]{daily} mods in daily, {only_release} only in {info.release or 'the release'} · "
         f"{counts['cloned']} cloned · {counts['missing']} missing · {counts['closed']} closed source · "
         f"{counts['unknown']} source unknown · {extra} local repos not in the pack"
     )

@@ -121,7 +121,7 @@ def _component(folder: Path, kind: str) -> dict | None:
 
 
 def _read_versions(folder: Path, mod_id: str) -> list[dict]:
-    """Each version of a mod with where its jar comes from."""
+    """Each version of a mod with where its jar comes from and its checksum."""
     path = folder / "catalog" / "versions" / f"{mod_id}.jsonl"
     if not path.is_file():
         return []
@@ -129,8 +129,8 @@ def _read_versions(folder: Path, mod_id: str) -> list[dict]:
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             v = json.loads(line)
-            url = (v.get("origin") or {}).get("download_url")
-            versions.append({"version_tag": v.get("version_tag"), "filename": v.get("filename"), "download_url": url})
+            wanted = {key: v.get(key) for key in ("version_tag", "filename", "sha256")}
+            versions.append({**wanted, "download_url": (v.get("origin") or {}).get("download_url")})
     return versions
 
 

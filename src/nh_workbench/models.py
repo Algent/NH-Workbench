@@ -118,11 +118,12 @@ class RepoState:
     group: str = ""  # gtnh | other | name of the subfolder or the config override
     daily: str = ""  # version the current daily ships, empty if it does not ship this repo
     release: str = ""  # version the latest stable release shipped
+    compared: str = ""  # version in the build of the second version column (the release unless changed)
     release_branches: list[str] = field(default_factory=list)  # e.g. release/2.9.x, as found on origin
-    release_ahead: int | None = None  # commits on the release branch since the released version
+    release_ahead: int | None = None  # commits on the release branch since the compared version
     release_commits: list[str] = field(default_factory=list)  # their subjects, newest first
     daily_ahead: int | None = None  # commits on main that the daily's version does not have yet
-    release_delta: int | None = None  # commits on main since the released version
+    compared_delta: int | None = None  # commits on main since the compared version
     worktrees: list[Worktree] = field(default_factory=list)  # the repo's other working trees
     worktree_of: Path | None = None  # main working tree, when this folder is a linked one
 
@@ -136,7 +137,7 @@ class RepoState:
 
     @property
     def in_pack(self) -> bool:
-        return bool(self.daily or self.release)
+        return bool(self.daily or self.release or self.compared)
 
     @property
     def origin(self) -> Remote | None:
@@ -192,6 +193,7 @@ class PackEntry:
     kind: str  # github | external | config | translations
     version: str  # in the current daily, empty when the daily no longer ships it
     release_version: str = ""  # in the latest stable release, empty when it was not part of it
+    compared: str = ""  # in the build of the second version column (the release unless changed)
     repo: str | None = None  # owner/name of the source repository, when known
     host: str = "github.com"
     branch: str | None = None
@@ -199,11 +201,17 @@ class PackEntry:
     note: str = ""
     jar_name: str = ""  # file DreamAssemblerXXL ships for the version in use, for mods without source
     jar_url: str = ""
+    jar_sha256: str = ""
     closed: bool = False
     private: bool = False
     license: str | None = None
     url: str | None = None
     local: RepoState | None = None
+
+    @property
+    def changed(self) -> bool:
+        """The two version columns differ."""
+        return self.version != self.compared
 
     @property
     def key(self) -> str | None:
@@ -225,6 +233,16 @@ class PackEntry:
         return "missing"
 
 
+@dataclass(frozen=True)
+class Build:
+    """A build of the pack with a manifest, which the second version column can show."""
+
+    name: str  # its manifest: 2.9.3, 2.9.0-RC-2, experimental, previous_daily
+    config: str = ""
+    updated: datetime | None = None
+    number: int | None = None
+
+
 @dataclass
 class PackInfo:
     entries: list[PackEntry] = field(default_factory=list)
@@ -236,3 +254,10 @@ class PackInfo:
     daily_attempt: int | None = None  # latest daily that was started
     fetched: datetime | None = None
     warning: str = ""  # why the data is an older copy
+    builds: list[Build] = field(default_factory=list)  # what the second version column can show, newest version first
+    compared: Build | None = None  # what it shows, None for the latest release
+    compared_hidden: bool = False
+
+    @property
+    def compared_name(self) -> str:
+        return "" if self.compared_hidden else self.compared.name if self.compared else self.release

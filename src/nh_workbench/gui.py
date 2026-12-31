@@ -97,6 +97,8 @@ from .views import (
     action_shown,
     clone_choices,
     clone_list,
+    compare_choices,
+    compare_value,
     local_branch,
     mine_detail,
     org_detail,
@@ -127,6 +129,7 @@ LETTER_ACTIONS = [
     "rescan",
     "reload_prs",
     "reload_org",
+    "toggle_changed",
     "clone",
     "checkout",
     "toggle_team",
@@ -580,8 +583,9 @@ class RichTable(QTableView):
             self._fitting = False
 
     def _resized(self, section: int, old: int, new: int) -> None:
-        # The last column follows the window's width; any other one changing outside fit_columns was dragged.
-        if not self._fitting and section != len(self.source.columns) - 1:
+        # The last column follows the window's width, one that is hidden or shown again goes to or from 0 (Qt may say
+        # so later); any other one changing outside fit_columns was dragged.
+        if not self._fitting and old and new and section != len(self.source.columns) - 1:
             self.dragged = True
 
     def current(self) -> object | None:
@@ -856,6 +860,8 @@ class MainWindow(QMainWindow):
             ("rescan", "Rescan", lambda: self._rescan(), "Read every repo again"),
             ("reload_prs", "Refresh from GitHub", self._reload_prs, "Load your PRs and reviews again"),
             ("reload_org", "Search again", lambda: self.run(self.wb.reload_org()), "Search the org's PRs"),
+            ("compare", "Compare with...", self._pick_compare, "The build the second version column shows"),
+            ("toggle_changed", "Only changed", self._toggle_changed, "Only mods whose two versions differ"),
             ("clone", "Clone", lambda: self._act("clone"), "Clone the selected mod"),
             ("checkout", "Check out", lambda: self._act("checkout"), "Check out the selected PR"),
             ("toggle_team", "Team reviews", self._toggle_team, "Also requests made to your teams"),
@@ -870,7 +876,7 @@ class MainWindow(QMainWindow):
             bar.addAction(action)
             self.tab_actions[action_id] = action
         self.toolbar = bar
-        for key in ("toggle_team", "toggle_drafts"):
+        for key in ("toggle_team", "toggle_drafts", "toggle_changed"):
             self.tab_actions[key].setCheckable(True)
         batch = ("fetch", "pull", "to_main", "cleanup", "rescan", "reload_prs", "clone", "checkout", "toggle_team")
         self.batch_actions = [self.tab_actions[k] for k in batch]
@@ -894,6 +900,7 @@ class MainWindow(QMainWindow):
             ("extras", lambda: self.open_settings()),
             ("open_files", lambda: self._act("folder")),
             ("open_terminal", lambda: self._act("terminal")),
+            ("compare", self._pick_compare),
             ("quit", self.close),
         ):
             shortcut = QAction(self)
@@ -934,6 +941,10 @@ class MainWindow(QMainWindow):
         self.mirror_window = None
         self.tables = {"mine": self.mine, "reviews": self.reviews, "org": self.org, "pack": self.pack}
         self.tables["tools"] = self.tools
+        for table in (self.repos, self.pack):
+            table.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            table.horizontalHeader().customContextMenuRequested.connect(lambda _: self._pick_compare())
+        self._set_version_columns()
         self.stack = QStackedWidget()
         for table in (self.repos, *self.tables.values()):
             table.customContextMenuRequested.connect(lambda pos, t=table: self._menu(t.viewport().mapToGlobal(pos)))
@@ -1049,12 +1060,22 @@ class MainWindow(QMainWindow):
             table.source.set_rows(rows)  # in place: the selected line stays selected unless it is gone
             if not table.currentIndex().isValid() and table.proxy.rowCount():
                 table.selectRow(0)
-        self.pack.source.set_headers(render.pack_labels(self.wb.pack_info))
+        self._set_version_columns()
         self._refresh_org()
         for table, _ in loaded:
             # Sized to what they hold now (pack versions come after the repos), until a column is dragged.
             if not table.dragged and table.proxy.rowCount():
                 table.fit_columns()
+
+    def _set_version_columns(self) -> None:
+        """Name the version columns after the builds they show, and hide the second one when it shows none."""
+        hidden = self.cfg.compare == "none"
+        for table in (self.repos, self.pack):
+            table.source.set_headers(render.pack_labels(self.wb.pack_info, short=table is self.repos))
+            table.setColumnHidden(table.source.columns.index("Compared"), hidden)
+        changed = self.tab_actions["toggle_changed"]
+        changed.setEnabled(not hidden)
+        self.pack.proxy.refilter()
 
     def _progress(self, label: str, done: int, total: int) -> None:
         if not label:
@@ -1141,7 +1162,9 @@ class MainWindow(QMainWindow):
         return bool(keep and keep(st)) and self._needle() in st.name.lower()
 
     def _entry_shown(self, entry: PackEntry) -> bool:
-        return self._needle() in entry.name.lower()
+        action = self.tab_actions["toggle_changed"]
+        only_changed = action.isChecked() and action.isEnabled()
+        return self._needle() in entry.name.lower() and (entry.changed or not only_changed)
 
     def _pr_shown(self, item: ReviewItem) -> bool:
         return pr_matches(item, self._needle())
@@ -1173,6 +1196,8 @@ class MainWindow(QMainWindow):
         has_repo = item is not None and repo_for(item, self.model.rows) is not None
         for action_id, action in self.tab_actions.items():
             action.setVisible(action_shown(action_id, view, self.cfg.ide_off, has_repo))
+        if view != "pack":  # the repo tabs' toolbar has no room left: there, the key or a right-click on the headers
+            self.tab_actions["compare"].setVisible(False)
         self.filter_action.setVisible(action_shown("filter", view))
 
     def _apply_view(self) -> None:
@@ -1336,6 +1361,8 @@ class MainWindow(QMainWindow):
             self._update_detail()
         if any(keys[0] in ("root", "repos") for keys, _ in changes):  # other repos, or other settings for them
             self._rescan()
+        elif any(keys == ("compare",) for keys, _ in changes):
+            self.run(self.wb.compare())
         return True
 
     def refresh_pack(self) -> None:
@@ -1407,6 +1434,7 @@ class MainWindow(QMainWindow):
             letters["extras"]: ("", self.open_settings),
             letters["open_config"]: ("", lambda: open_folder("config")),
             letters["open_logs"]: ("", lambda: open_folder("logs")),
+            letters["compare"]: ("compare", self._pick_compare),
             letters["open_files"]: ("open_files", lambda: self._act("folder")),
             letters["open_terminal"]: ("open_terminal", lambda: self._act("terminal")),
             letters["quit"]: ("", self.close),
@@ -1652,6 +1680,35 @@ class MainWindow(QMainWindow):
             return
         self.cfg.pr_filters = tuple(picked)
         self._refresh_org()
+
+    def _pick_compare(self) -> None:
+        """Pick the build the second version column shows, as b does in the terminal UI."""
+        if not action_shown("compare", self._view()):
+            return
+        now = compare_value(self.wb.pack_info, self.cfg)
+        menu = KeyMenu(self)
+        menu.addSection("Compare the daily with")
+        for letter, value, label in compare_choices(self.wb.pack_info, self.cfg):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(value == now)
+            action.setShortcut(QKeySequence(letter))
+            action.setData(value)
+        header = self.table.horizontalHeader()
+        at = self.table.source.columns.index("Compared")
+        x = 0 if self.table.isColumnHidden(at) else max(header.sectionViewportPosition(at), 0)
+        chosen = menu.exec(header.mapToGlobal(QPoint(x, header.height()))) or menu.chosen  # under the column it changes
+        if chosen and chosen.data() != now:
+            self.set_compare(chosen.data())
+
+    def set_compare(self, value: str) -> None:
+        self.apply_settings([(("compare",), None if value == "release" else value)])
+
+    def _toggle_changed(self) -> None:
+        self.pack.proxy.refilter()
+        if self.pack.current() is None and self.pack.proxy.rowCount():
+            self.pack.selectRow(0)
+        self._update_detail()
 
     def _toggle_team(self) -> None:
         on = self.tab_actions["toggle_team"].isChecked()
