@@ -245,6 +245,46 @@ async def test_run_sync_makes_the_minecraft_sources_meanwhile(remote, monkeypatc
     assert cancelled == [True]
 
 
+def zeroed(path: Path) -> None:
+    path.chmod(0o644)
+    path.write_bytes(bytes(path.stat().st_size))
+
+
+async def test_damaged_copies_are_repaired(remote):
+    root, repo = remote.mirror, remote.mirror / "Mod"
+    await mirror.sync([entry("Mod")], root)
+    (repo / "first.txt").write_bytes(b"\0\0\0")
+    zeroed(repo / ".git" / "index")
+    (result,) = (await mirror.sync([entry("Mod")], root)).results
+    assert (result.kind, result.text, result.discarded) == ("updated", "repaired its damaged index", 0)
+    assert remote.git(repo, "status", "--porcelain") == "" and b"\0" not in (repo / "first.txt").read_bytes()
+
+    remote.git(repo, "pack-refs", "--all")
+    zeroed(repo / ".git" / "packed-refs")
+    (result,) = (await mirror.sync([entry("Mod")], root)).results
+    assert (result.kind, result.text) == ("cloned", "again, the old copy was damaged")
+    assert remote.git(repo, "config", "remote.origin.pushurl") == mirror.PUSH_URL and remote.sha(repo)
+    assert [p.name for p in root.iterdir()] == ["Mod"]
+    assert (await mirror.sync([entry("Mod")], root)).results[0].kind == "current"
+
+
+async def test_a_damaged_copy_stays_when_it_cannot_be_cloned_again(remote, monkeypatch):
+    from nh_workbench import git, proc
+
+    root, repo = remote.mirror, remote.mirror / "Mod"
+    await mirror.sync([entry("Mod")], root)
+    remote.git(repo, "pack-refs", "--all")
+    zeroed(repo / ".git" / "packed-refs")
+
+    async def offline(url, dest, branch=None):
+        return proc.Result(128, "", "fatal: unable to access: Could not resolve host: github.com")
+
+    monkeypatch.setattr(git, "clone", offline)
+    (result,) = (await mirror.sync([entry("Mod")], root)).results
+    assert result.kind == "failed" and result.text.startswith("damaged, and cloning it again failed")
+    assert (repo / "first.txt").is_file() and [p.name for p in root.iterdir()] == ["Mod"]
+
+
 async def test_a_stopped_sync_leaves_the_rest_for_the_next_one(remote, monkeypatch):
     import asyncio
 

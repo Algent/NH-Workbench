@@ -7,6 +7,7 @@ commits, other branches), so it always matches the repos' origins. Agents read a
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,6 +26,13 @@ PUSH_URL = "READ-ONLY-MIRROR"  # pushing fails with "'READ-ONLY-MIRROR' does not
 START = "<!-- nh-workbench mirror: start (rewritten by every sync, write your own notes outside) -->"
 END = "<!-- nh-workbench mirror: end -->"
 HOSTS = ("github.com", "gitlab.com")
+# What git says of an index or refs full of zeros or cut short: it does not flush those to the disk, so a crash or a
+# power cut soon after a sync ruins them.
+DAMAGED = re.compile(
+    r"^(?:error|fatal): "
+    r"(?:bad signature 0x|bad index |index file |unterminated line in |unexpected line in |bad object refs/)",
+    re.MULTILINE,
+)
 # rg reads it: the old repos and non-English translations stay out of searches from the root.
 IGNORE = [f"{REMOVED}/", "**/lang/*.lang", "!**/lang/en_US.lang", "!**/lang/en_us.lang"]
 HOOK = """#!/bin/sh
@@ -68,6 +76,7 @@ class RepoResult:
     commit: str = ""
     commits: int = 0  # new commits since the last sync
     discarded: int = 0  # local changes thrown away
+    damaged: bool = False  # failed because git's own files are
 
 
 @dataclass
@@ -206,7 +215,7 @@ async def update(target: Target, path: Path, moved_from: str = "") -> RepoResult
     await _guard(path)
     res = await git.git(path, "fetch", "--prune", "--prune-tags", "--tags", "--force", "origin", timeout=600)
     if not res.ok:
-        return RepoResult(target, "failed", f"fetch: {res.message}")
+        return RepoResult(target, "failed", f"fetch: {res.message}", damaged=bool(DAMAGED.search(res.err)))
     branch = await _remote_branch(path, target)
     if not branch or not (await git.git(path, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}")).ok:
         return RepoResult(target, "failed", f"branch {branch or '(default)'} not found on origin")
@@ -253,6 +262,42 @@ async def clone(target: Target, path: Path) -> RepoResult:
     return RepoResult(target, "cloned", "", branch.out.strip(), await _sha(path))
 
 
+async def repair(target: Target, path: Path, stop: asyncio.Event | None = None) -> RepoResult | None:
+    """Get a damaged copy working again: with a new index, which needs no download, else as a new clone. The old copy
+    stays until the clone is there. None: stopped."""
+    try:
+        (path / ".git" / "index").unlink(missing_ok=True)
+        result = await update(target, path)
+        if not result.damaged:
+            if result.kind != "failed":  # without an index every file counted as a local change
+                result.kind, result.discarded = "updated", 0
+                result.text = ", ".join(filter(None, [result.text, "repaired its damaged index"]))
+            return result
+        fresh, old = path.with_name(f"_{path.name}.new"), path.with_name(f"_{path.name}.old")
+        for left in (fresh, old):  # by a sync that was cut off
+            if left.exists():
+                await asyncio.to_thread(git.remove_tree, left)
+        result = await _or_stop(clone(target, fresh), stop)
+        if result is None or result.kind == "failed":
+            if result:
+                result.text = f"damaged, and cloning it again failed: {result.text}"
+            return result
+        try:
+            path.rename(old)
+            fresh.rename(path)
+        except OSError:
+            if not path.exists():
+                old.rename(path)
+            await asyncio.to_thread(git.remove_tree, fresh)
+            raise
+        result.text = "again, the old copy was damaged"
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(git.remove_tree, old)
+        return result
+    except OSError as e:
+        return RepoResult(target, "failed", f"damaged, and could not be replaced: {e}")
+
+
 async def _or_stop[T](work: Awaitable[T], stop: asyncio.Event | None) -> T | None:
     """Await work, cancelled as soon as stop is set: None then."""
     task = asyncio.ensure_future(work)
@@ -294,6 +339,8 @@ async def sync(
         old = stale.get(target.folder.lower())
         if path is not None:
             result = await update(target, path)
+            if result.damaged:
+                result = await repair(target, path, stop)
             target.folder = path.name  # a renamed repo keeps its folder
         elif old is not None:
             taken_over.add(old[0])

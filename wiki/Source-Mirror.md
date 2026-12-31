@@ -43,6 +43,8 @@ Both refuse your checkouts folder, and ask before taking over a folder of repos 
 - Fetches every other repo (branches and tags), then puts it on the pack's branch exactly as its origin has it.
   Local edits, commits, untracked files and other local branches are thrown away. The output names each repo
   where that happened.
+- Repairs copies whose git files are damaged, as a crash or a power cut soon after a sync can leave them (`bad
+  signature 0x00000000`, `unterminated line in .git/packed-refs`): with a new index, else by cloning again.
 - Checks the branch every time: the one the manifest names, else the repo's current default branch.
 - Follows a mod whose source moved to another repo of the same name, such as a fork the org took over. The
   folder's `origin` is pointed at the new repo, and the output says where it came from.
