@@ -129,6 +129,7 @@ LETTER_ACTIONS = [
     "rescan",
     "reload_prs",
     "reload_org",
+    "compare",
     "toggle_changed",
     "clone",
     "checkout",
@@ -900,7 +901,6 @@ class MainWindow(QMainWindow):
             ("extras", lambda: self.open_settings()),
             ("open_files", lambda: self._act("folder")),
             ("open_terminal", lambda: self._act("terminal")),
-            ("compare", self._pick_compare),
             ("quit", self.close),
         ):
             shortcut = QAction(self)
@@ -1196,8 +1196,6 @@ class MainWindow(QMainWindow):
         has_repo = item is not None and repo_for(item, self.model.rows) is not None
         for action_id, action in self.tab_actions.items():
             action.setVisible(action_shown(action_id, view, self.cfg.ide_off, has_repo))
-        if view != "pack":  # the repo tabs' toolbar has no room left: there, the key or a right-click on the headers
-            self.tab_actions["compare"].setVisible(False)
         self.filter_action.setVisible(action_shown("filter", view))
 
     def _apply_view(self) -> None:
@@ -1436,7 +1434,6 @@ class MainWindow(QMainWindow):
             letters["extras"]: ("", self.open_settings),
             letters["open_config"]: ("", lambda: open_folder("config")),
             letters["open_logs"]: ("", lambda: open_folder("logs")),
-            letters["compare"]: ("compare", self._pick_compare),
             letters["open_files"]: ("open_files", lambda: self._act("folder")),
             letters["open_terminal"]: ("open_terminal", lambda: self._act("terminal")),
             letters["quit"]: ("", self.close),
@@ -1685,8 +1682,6 @@ class MainWindow(QMainWindow):
 
     def _pick_compare(self) -> None:
         """Pick the build the second version column shows, as b does in the terminal UI."""
-        if not action_shown("compare", self._view()):
-            return
         now = compare_value(self.wb.pack_info, self.cfg)
         menu = KeyMenu(self)
         menu.addSection("Compare the daily with")
