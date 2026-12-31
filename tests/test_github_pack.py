@@ -781,3 +781,29 @@ def test_a_download_cut_off_halfway_is_an_error_text(tmp_path, monkeypatch):
     monkeypatch.setattr(pack.urllib.request, "urlopen", cut)
     assert "IncompleteRead" in pack.download_file("https://x.invalid/a.jar", tmp_path / "a.jar")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_branches_made_from_the_orgs_main_or_a_release_are_looked_up_by_their_own_name():
+    st = repo(origin="https://github.com/me/Mod.git", upstream="https://github.com/GTNewHorizons/Mod.git")
+    st.release_branches = ["release/2.8.x"]
+    fix, backport = Branch("fix", "a", upstream="upstream/master"), Branch("bp", "b", upstream="origin/release/2.8.x")
+    release = Branch("release/2.8.x", "c", upstream="origin/release/2.8.x")
+    heads = [(lk.head, lk.head_owner) for lk in (github.lookup_for(st, b, "GTNewHorizons") for b in (fix, backport))]
+    assert heads == [("fix", "me"), ("bp", "me")]
+    assert github.lookup_for(st, release, "GTNewHorizons").head == "release/2.8.x"
+
+    st.pack_repo, st.remotes["up"] = "vex/Mod", git.parse_remote("up", "https://github.com/vex/Mod.git")
+    assert github.lookup_for(st, Branch("fix", "a", upstream="up/master"), "GTNewHorizons").head == "fix"
+
+
+async def test_what_a_search_withholds_is_told(monkeypatch):
+    async def graphql(query):
+        if "organization(" in query:
+            return {"organization": {"repositories": {"nodes": [{"nameWithOwner": "o/a"}]}}}, "no access"
+        return {"search": None}, "no access"
+
+    monkeypatch.setattr(github, "_graphql", graphql)
+    assert await github.fetch_mine() == ([], "no access")
+    assert await github.fetch_reviews() == ([], "no access")
+    repos, error = await github.org_repos("o")
+    assert [r.slug for r in repos] == ["o/a"] and error == "no access"

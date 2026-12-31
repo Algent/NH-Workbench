@@ -51,10 +51,9 @@ async def check_ssh(cfg: Config) -> Check:
     res = await git.probe(git.clone_url("github.com", _PROBE, "ssh"))
     if res.ok:
         return Check(name, True, "works")
-    first = (res.err.strip().splitlines() or [res.message])[0]  # git's last line is only general advice
     if "Could not resolve hostname" in res.err:
         return Check(name, False, "GitHub cannot be reached", "Check the connection")
-    why = "no key for GitHub, or its host key is not known yet" if git.ssh_refused(res) else first
+    why = "no key for GitHub, or its host key is not known yet" if git.ssh_refused(res) else res.message
     fix = "Clone over HTTPS instead (Settings), or run `ssh -T git@github.com` in a terminal to see why"
     return Check(name, False, f"does not work ({why}): cloning needs it", fix)
 

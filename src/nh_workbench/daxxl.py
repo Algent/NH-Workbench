@@ -5,6 +5,7 @@ brings what changed, without a GitHub token, and the catalog always goes with th
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from .config import cache_dir
 from .git import remove_tree
-from .proc import Result, run
+from .proc import TIMED_OUT, Result, run
 
 log = logging.getLogger(__name__)
 
@@ -148,7 +149,15 @@ def folder() -> Path:
 async def _git(repo: Path, *args: str, stdin: str | None = None) -> Result:
     # The folder is named outright: git must never look for a repo further up when this one is broken.
     where = (f"--git-dir={repo / '.git'}", f"--work-tree={repo}")
-    return await run("git", *where, *args, cwd=repo, stdin=stdin, timeout=300)
+    res = None
+    try:
+        res = await run("git", *where, *args, cwd=repo, stdin=stdin, timeout=300)
+        return res
+    finally:
+        if res is None or res.code == TIMED_OUT:  # killed: its locks would stop every later refresh
+            for lock in [*(repo / ".git").glob("*.lock"), *(repo / ".git" / "info").glob("*.lock")]:
+                with contextlib.suppress(OSError):
+                    lock.unlink()
 
 
 async def _sparse(repo: Path, patterns: Iterable[str]) -> Result:

@@ -178,10 +178,11 @@ class KeysDialog(QDialog):
             super().accept()
 
 
-def open_folder(which: str) -> None:
+def open_folder(which: str) -> str:
+    """Returns why it could not, "" when it did."""
     folder = config.config_path().parent if which == "config" else config.cache_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    proc.open_path(folder)
+    return proc.open_path(folder)
 
 
 class SettingsDialog(QDialog):
@@ -272,9 +273,9 @@ class SettingsDialog(QDialog):
         refresh_pack.setToolTip("Otherwise it is downloaded again every hour")
         refresh_pack.clicked.connect(lambda: (owner.refresh_pack(), refresh_pack.setEnabled(False)))
         config_folder = QPushButton("Open config folder")
-        config_folder.clicked.connect(lambda: open_folder("config"))
+        config_folder.clicked.connect(lambda: owner.open_tool_folder("config"))
         logs_folder = QPushButton("Open logs and cache folder")
-        logs_folder.clicked.connect(lambda: open_folder("logs"))
+        logs_folder.clicked.connect(lambda: owner.open_tool_folder("logs"))
         keys_button = QPushButton("Keys...")
         keys_button.setToolTip("Change the main keys and shortcuts (saved on their own)")
         keys_button.clicked.connect(lambda: KeysDialog(owner).exec())

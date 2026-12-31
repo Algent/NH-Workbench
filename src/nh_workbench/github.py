@@ -39,18 +39,24 @@ class PrData:
     rank: dict[tuple[str, str], tuple] = field(default_factory=dict)  # how well each kept PR fits its branch
 
 
-def _pushed_as(st: RepoState, br: Branch) -> tuple[Remote | None, str]:
-    """The remote a branch is pushed to, and its name there. None when it tracks nothing, or only follows main."""
+def _pushed_as(st: RepoState, br: Branch, org: str = "") -> tuple[Remote | None, str]:
+    """The remote a branch is pushed to, and its name there. None when it tracks nothing, or only follows main or a
+    release branch it was made from (pushed without -u, if at all). Someone's own fork is not followed: a PR can come
+    from its main."""
     remote = st.remotes.get(st.remote_of(br) or "")
     head = br.upstream[len(remote.name) + 1 :] if remote else br.name
-    if remote and remote == st.origin and head == st.tracked:  # made from origin/main, pushed without -u if at all
-        return None, br.name
+    if remote and head != br.name and (head == st.tracked or head in st.release_branches):
+        shared = (remote.owner or "").lower() == org.lower() != "" or (
+            remote.slug or ""
+        ).lower() == st.pack_repo.lower()
+        if remote == st.origin or shared:
+            return None, br.name
     return remote, head
 
 
-def lookup_for(st: RepoState, br: Branch) -> Lookup:
+def lookup_for(st: RepoState, br: Branch, org: str = "") -> Lookup:
     where = str(st.path)
-    remote, head = _pushed_as(st, br)
+    remote, head = _pushed_as(st, br, org)
     if remote:
         return Lookup(where, br.name, br.sha, head=head, head_owner=remote.owner)
     m = _PR_NUMBER.search(br.name)
@@ -67,11 +73,11 @@ def upstream_lookups(st: RepoState, base: Remote, org: str = "") -> list[Lookup]
     is_base = fork and ((base.owner or "").lower() == org.lower() or base.slug.lower() == st.pack_repo.lower())
     lookups = []
     for br in st.extra_branches:
-        remote, head = _pushed_as(st, br)
+        remote, head = _pushed_as(st, br, org)
         if remote in (None, origin):
             lookups.append(Lookup(str(st.path), br.name, br.sha, head=head, head_owner=origin.owner))
         if is_base and (remote not in (None, origin) or (remote is None and _PR_NUMBER.search(br.name))):
-            lookups.append(lookup_for(st, br))
+            lookups.append(lookup_for(st, br, org))
     return lookups
 
 
@@ -156,7 +162,7 @@ def _chunks(states: Iterable[RepoState], org: str = "") -> list[list[Target]]:
     for st in states:
         if st.error or not st.origin or not st.origin.owner:
             continue
-        targets.append((st, [lookup_for(st, br) for br in st.extra_branches], st.origin))
+        targets.append((st, [lookup_for(st, br, org) for br in st.extra_branches], st.origin))
         for remote in st.remotes.values():
             if remote.owner and remote.slug.lower() != st.origin.slug.lower():
                 lookups = upstream_lookups(st, remote, org)
@@ -272,7 +278,7 @@ class OrgRepo:
 async def org_repos(org: str) -> tuple[list[OrgRepo], str | None]:
     """Every non-empty repo of the org."""
     repos: list[OrgRepo] = []
-    after = None
+    after = missing = None
     for _ in range(30):  # 100 per page
         cursor = f", after: {json.dumps(after)}" if after else ""
         query = (
@@ -282,6 +288,7 @@ async def org_repos(org: str) -> tuple[list[OrgRepo], str | None]:
         data, error = await _graphql(query)
         if data is None:
             return repos, error
+        missing = missing or error
         page = ((data.get("organization") or {}).get("repositories")) or {}
         repos += [
             OrgRepo(n["nameWithOwner"], bool(n.get("isArchived")))
@@ -292,7 +299,7 @@ async def org_repos(org: str) -> tuple[list[OrgRepo], str | None]:
         if not info.get("hasNextPage"):
             break
         after = info.get("endCursor")
-    return repos, None
+    return repos, missing
 
 
 async def pr_head(base: str, number: int, protocol: str = "https") -> tuple[PrHead | None, str | None]:
@@ -331,17 +338,19 @@ def _review_query(qualifier: str, after: str | None = None, fields: str = _SEARC
 
 async def _search_all(qualifier: str, pages: int = 4, fields: str = _SEARCH_FIELDS) -> tuple[list[dict], str | None]:
     nodes: list[dict] = []
-    after = None
+    after = missing = None
     for _ in range(pages):
         data, error = await _graphql(_review_query(qualifier, after, fields))
         if data is None:
             return nodes, error
-        nodes += data["search"].get("nodes") or []
-        page = data["search"].get("pageInfo") or {}
+        missing = missing or error
+        found = data.get("search") or {}
+        nodes += found.get("nodes") or []
+        page = found.get("pageInfo") or {}
         if not page.get("hasNextPage"):
             break
         after = page.get("endCursor")
-    return nodes, None
+    return nodes, missing
 
 
 def parse_reviews(data: dict) -> list[ReviewItem]:
@@ -382,13 +391,11 @@ async def fetch_mine() -> tuple[list[ReviewItem], str | None]:
 async def fetch_reviews(team: bool = False) -> tuple[list[ReviewItem], str | None]:
     """Open PRs waiting on your review; with team, also the (slow) ones that reach you through a team."""
     direct, error = await _search_all("user-review-requested:@me")
-    if error:
-        return [], error
-    if not team:
-        return parse_reviews({"direct": {"nodes": direct}}), None
+    if not team or (error and not direct):
+        return parse_reviews({"direct": {"nodes": direct}}), error
     # A failed team search still returns the direct requests.
-    through_team, error = await _search_all("review-requested:@me")
-    return parse_reviews({"direct": {"nodes": direct}, "team": {"nodes": through_team}}), error
+    through_team, team_error = await _search_all("review-requested:@me")
+    return parse_reviews({"direct": {"nodes": direct}, "team": {"nodes": through_team}}), error or team_error
 
 
 ORG_MAX_AGE = 30 * 60  # seconds before opening the All PRs tab searches again

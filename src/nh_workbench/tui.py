@@ -854,7 +854,7 @@ class RepoApp(App[None]):
             missing = [n for n in names if st.branch(n) is None]
             if missing:
                 self.notify(f"No local branch {', '.join(missing)}: saved anyway", severity="warning")
-            *moved, last = ops.keep_settings(self.cfg, st, names)
+            *moved, last = ops.keep_settings(self.cfg, st, names, self.states.values())
             if all(self._save_setting(*change, rescan=False, quiet=True) for change in moved):
                 self._save_setting(*last)
         elif choice == "group":

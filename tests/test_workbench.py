@@ -310,3 +310,107 @@ async def test_the_progress_ends_when_the_pack_data_comes_last(sandbox, monkeypa
     pack_data.set()
     await asyncio.wait_for(load, 20)
     assert ("Counting commits since the pack", 2, 2) in steps and steps[-1] == ("", 0, 0)
+
+
+async def test_a_cleanup_cut_off_has_logged_what_it_deleted(sandbox, monkeypatch, tmp_path):
+    from nh_workbench import config
+
+    monkeypatch.setattr(config, "cache_dir", lambda: tmp_path / "cache")
+    names = [f"b{i}" for i in range(6)]
+    for name in names:
+        sandbox.git(sandbox.work, "branch", name)
+    st = await ops.scan_repo(sandbox.cfg, sandbox.work)
+    real, calls = git.delete_branch, []
+
+    async def delete(path, name, sha):
+        calls.append(name)
+        res = await real(path, name, sha)
+        if len(calls) == 3:
+            raise asyncio.CancelledError  # closed while git was at it
+        return res
+
+    monkeypatch.setattr(git, "delete_branch", delete)
+    wb, _, _ = make(sandbox, monkeypatch, asyncio.Event())
+    try:
+        await wb.cleanup([(st, st.branch(n)) for n in names], {}, False)
+    except asyncio.CancelledError:
+        pass
+    left = sandbox.git(sandbox.work, "branch", "--format=%(refname:short)").split()
+    log = (tmp_path / "cache" / "deleted-branches.log").read_text("utf-8").splitlines()
+    assert [n for n in names if n not in left] == names[:3] == [line.split()[-2] for line in log]
+
+
+async def test_a_waiting_load_survives_a_newer_one_and_lets_a_job_end(sandbox, monkeypatch):
+    answer, go = asyncio.Event(), asyncio.Event()
+    answer.set()
+    wb, _, notes = make(sandbox, monkeypatch, answer)
+    order = []
+
+    async def job():
+        async with wb.job():  # between its steps nothing is busy
+            await go.wait()
+            assert await wb.batch("Scanning", lambda p: ops.scan_repo(sandbox.cfg, p), [sandbox.work])
+            order.append("job")
+
+    running = asyncio.create_task(job())
+    await until(lambda: wb.depth)
+    waiting = asyncio.create_task(wb.load(wait=True))  # after a setting was saved
+    await asyncio.sleep(0.05)
+    waiting.cancel()  # r pressed meanwhile
+    newer = asyncio.create_task(wb.load())
+    await asyncio.sleep(0.15)
+    go.set()
+    await asyncio.wait_for(asyncio.gather(running, newer), 20)
+    assert order == ["job"] and notes == [] and wb.states and not wb.rescan_owed
+
+
+async def test_a_waiting_load_does_not_hold_up_a_cleanup(sandbox, monkeypatch):
+    answer = asyncio.Event()
+    wb, steps, _ = make(sandbox, monkeypatch, answer)
+    load = asyncio.create_task(wb.load())
+    await until(lambda: ("Asking GitHub about PRs", 0, 1) in steps)
+    cleanup = asyncio.create_task(wb.find_cleanup(list(wb.states.values())))
+    await asyncio.sleep(0.05)
+    waiting = asyncio.create_task(wb.load(wait=True))
+    await asyncio.sleep(0.05)
+    answer.set()
+    safe, _ = await asyncio.wait_for(cleanup, 10)
+    assert [br.name for _, br in safe] == ["done"]
+    await asyncio.wait_for(asyncio.gather(load, waiting), 20)
+
+
+async def test_after_a_stopped_scan_nothing_to_clean_up_is_not_claimed(sandbox, monkeypatch):
+    wb, _, notes = make(sandbox, monkeypatch, asyncio.Event())
+    scan = ops.scan_repo
+
+    async def stopped_meanwhile(cfg, path):
+        wb.stop()
+        return await scan(cfg, path)
+
+    monkeypatch.setattr(ops, "scan_repo", stopped_meanwhile)
+    await asyncio.wait_for(wb.load(), 20)
+    assert "Scanning stopped: 1 of 1 repos done" in notes and wb.prs_error == "the scan was stopped"
+
+
+async def test_stopping_a_refresh_says_so(sandbox, monkeypatch):
+    wb, _, notes = make(sandbox, monkeypatch, asyncio.Event())
+    reload = asyncio.create_task(wb.reload_prs())
+    await until(lambda: wb.cuttable)
+    await asyncio.sleep(0.05)
+    assert wb.stop()
+    await asyncio.wait_for(reload, 5)
+    assert "Stopped: the PRs shown are the earlier ones" in notes
+
+
+async def test_a_single_clone_shows_and_can_be_stopped(sandbox, monkeypatch):
+    wb, steps, notes = make(sandbox, monkeypatch, asyncio.Event())
+
+    async def stalled(*_):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(pack, "clone", stalled)
+    clone = asyncio.create_task(wb.clone(PackEntry("Mod", "github", "1", repo="o/Mod")))
+    await until(lambda: steps)
+    assert steps == [("Cloning o/Mod", 0, 1)] and wb.stop()
+    await asyncio.wait_for(clone, 5)
+    assert notes == ["Stopped cloning o/Mod"] and steps[-1] == ("", 0, 0)

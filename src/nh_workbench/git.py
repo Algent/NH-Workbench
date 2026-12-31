@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .models import Branch, Outcome, Remote, RepoState, Worktree
-from .proc import TIMED_OUT, Result, run
+from .proc import TIMED_OUT, Result, insist, run
 
 # With a scheme the host can have a port: ssh://git@ssh.github.com:443/owner/name.
 _GITHUB = re.compile(r"(?:://[^/]*?github\.com(?::\d+)?/|github\.com[:/])([^/]+)/(.+?)(?:\.git)?/?$", re.IGNORECASE)
@@ -36,11 +36,13 @@ _IN_PROGRESS = {
 }
 
 
-_WRITES = {"merge", "switch", "checkout", "clean", "branch", "remote", "config"}
+_WRITES = {"merge", "switch", "checkout", "reset", "clean", "branch", "remote", "config"}
 
 
 async def git(repo: Path, *args: str, timeout: float = 120) -> Result:
     writes = args[0] in _WRITES or (args[0] == "fetch" and "." in args)  # from itself: moves a local branch
+    if args[:2] == ("remote", "set-head"):  # asks the server: quitting must not wait for that
+        writes = False
     return await run("git", "-C", str(repo), *args, timeout=timeout, writes=writes)
 
 
@@ -341,4 +343,4 @@ async def clone(url: str, dest: Path, branch: str | None = None) -> Result:
     finally:
         if new and (res is None or res.code == TIMED_OUT):
             with contextlib.suppress(OSError):
-                await asyncio.to_thread(remove_tree, dest)
+                await insist(lambda: asyncio.to_thread(remove_tree, dest))

@@ -485,7 +485,7 @@ def new_pr(st: RepoState, org: str) -> tuple[str, str] | None:
     if not (base and pushed_to and pushed_to.slug and st.off_main) or br.gone or br.pr:
         return None
     head = br.upstream[len(pushed_to.name) + 1 :]
-    if head == st.tracked:  # follows main: not pushed under a name of its own
+    if head == st.tracked or head in st.release_branches:  # follows it: not pushed under a name of its own
         return None
     slug = (st.canonical if base == st.origin else None) or base.slug
     branch = quote(head, safe="/")
@@ -659,14 +659,21 @@ def cleanup_body(safe: list[tuple[RepoState, Branch]], parked: dict[Path, RepoSt
     return body
 
 
-def finish_cleanup(report: ops.CleanupReport) -> tuple[str, bool]:
-    """Append the undo commands to the log; what to tell after a cleanup, and whether something failed."""
-    log_file = config.cache_dir() / "deleted-branches.log"
-    if report.restore:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with log_file.open("a", encoding="utf-8") as f:
-            f.writelines(f"{datetime.now():%Y-%m-%d %H:%M} {line}\n" for line in report.restore)
-    note = f"Deleted {report.branches} branches and {report.remotes} remotes, undo commands in {log_file}"
+def _undo_log() -> Path:
+    return config.cache_dir() / "deleted-branches.log"
+
+
+def log_undo(command: str) -> None:
+    """Keep the command that takes back a deletion of the cleanup."""
+    path = _undo_log()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M} {command}\n")
+
+
+def cleanup_note(report: ops.CleanupReport) -> tuple[str, bool]:
+    """What to tell after a cleanup, and whether something failed."""
+    note = f"Deleted {report.branches} branches and {report.remotes} remotes, undo commands in {_undo_log()}"
     failed = len(report.failed)
     return note + (f"; {failed} failed" if failed else ""), bool(failed)
 

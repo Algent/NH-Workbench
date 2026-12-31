@@ -129,3 +129,50 @@ def test_scripts_start_with_spaces_in_both_paths(tmp_path):
             break
         time.sleep(0.05)
     assert opened.read_text().strip() == f'"{folder}"'
+
+
+def _launcher(pid_file) -> str:
+    return (
+        "import subprocess, sys, time; "
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid)); "
+        "time.sleep(60)"
+    )
+
+
+async def test_more_cancels_do_not_stop_the_kill(tmp_path):
+    """A window that closes cancels what runs twice: the second one used to leave git running."""
+    pid_file = tmp_path / "child.pid"
+    task = asyncio.create_task(proc.run(sys.executable, "-c", _launcher(pid_file)))
+    for _ in range(250):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.02)
+    for _ in range(4):
+        task.cancel()
+        await asyncio.sleep(0.01)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert not _alive(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("writes", [True, False])
+async def test_a_cancel_while_the_process_starts(tmp_path, monkeypatch, writes):
+    real, done = asyncio.create_subprocess_exec, tmp_path / "done"
+    started = []
+
+    async def slow(*args, **kwargs):
+        started.append(await real(*args, **kwargs))
+        await asyncio.sleep(0.3)  # a busy machine: the process runs before its pipes are connected
+        return started[0]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow)
+    code = f"import sys, time; text = sys.stdin.read(); time.sleep(0.5); open({str(done)!r}, 'w').write(text)"
+    task = asyncio.create_task(proc.run(sys.executable, "-c", code, stdin="all of it", writes=writes))
+    while not started:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert started[0].returncode is not None and done.exists() == writes and not proc.writing
+    assert not writes or done.read_text() == "all of it"

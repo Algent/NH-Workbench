@@ -566,3 +566,29 @@ def test_discover_skips_the_mirror_and_unreadable_folders(sandbox, monkeypatch):
     assert [p.name for p in ops.discover(sandbox.cfg)] == ["Mod", sandbox.work.name]
     sandbox.cfg.mirror_root = mirror
     assert ops.discover(sandbox.cfg) == [sandbox.work]
+
+
+async def test_branches_protected_in_another_repos_worktree_of_the_same_name_stay(sandbox):
+    other = sandbox.root / "other"
+    sandbox.git(sandbox.root, "clone", "-q", str(sandbox.origin), str(other))
+    for repo, folder in ((sandbox.work, sandbox.root / "a" / "fix"), (other, sandbox.root / "b" / "fix")):
+        sandbox.git(repo, "worktree", "add", "-q", "-b", "side", str(folder))
+    sandbox.cfg.repos["fix"] = RepoConfig(keep_branches=("theirs",))
+    states = [await ops.scan_repo(sandbox.cfg, p) for p in (sandbox.work, other)]
+    assert ops.keep_settings(sandbox.cfg, states[0], [], states) == [
+        (("repos", sandbox.work.name, "keep_branches"), None)
+    ]
+
+
+async def test_asking_the_server_is_not_a_write(sandbox, monkeypatch):
+    seen = {}
+
+    async def run(*args, writes=False, **_):
+        seen[args[3:5]] = writes
+        return git.Result(0, "", "")
+
+    monkeypatch.setattr(git, "run", run)
+    await git.git(sandbox.work, "remote", "set-head", "origin", "--auto")
+    await git.git(sandbox.work, "remote", "remove", "x")
+    await git.git(sandbox.work, "reset", "--hard")
+    assert seen == {("remote", "set-head"): False, ("remote", "remove"): True, ("reset", "--hard"): True}

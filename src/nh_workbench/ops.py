@@ -85,10 +85,15 @@ def kept_branches(cfg: Config, st: RepoState) -> list[str]:
     return list(dict.fromkeys(b for name in tree_names(st) for b in cfg.repo(name).keep_branches))
 
 
-def keep_settings(cfg: Config, st: RepoState, branches: list[str]) -> list[tuple[tuple[str, ...], list[str] | None]]:
-    """The settings to save for protecting these branches of a repo and no other: all under its main folder."""
+def keep_settings(
+    cfg: Config, st: RepoState, branches: list[str], states: Iterable[RepoState] = ()
+) -> list[tuple[tuple[str, ...], list[str] | None]]:
+    """The settings to save for protecting these branches of a repo and no other: all under its main folder.
+    states: every repo, as another one can have a working tree of the same name, whose setting stays."""
     main, *others = tree_names(st)
-    moved = [(("repos", name, "keep_branches"), None) for name in others if cfg.repo(name).keep_branches]
+    elsewhere = {name for o in states if o.repo_root != st.repo_root for name in tree_names(o)}
+    mine = [name for name in others if name not in elsewhere and cfg.repo(name).keep_branches]
+    moved = [(("repos", name, "keep_branches"), None) for name in mine]
     return [*moved, (("repos", main, "keep_branches"), branches or None)]
 
 
@@ -452,22 +457,38 @@ class CleanupReport:
     failed: list[str] = field(default_factory=list)
 
 
-async def cleanup(safe: Iterable[tuple[RepoState, Branch]]) -> CleanupReport:
+async def cleanup(
+    safe: Iterable[tuple[RepoState, Branch]], log: Callable[[str], object] = lambda undo: None
+) -> CleanupReport:
+    """Delete branches, and the fork remotes left without one. log: called with the undo command of each deletion as
+    it happens, so that none is missing when the tool is closed halfway."""
     report = CleanupReport()
     deleted = []
+
+    async def delete(work: Awaitable[git.Result], undo: str) -> git.Result:
+        try:
+            res = await work
+        except asyncio.CancelledError:  # git finished it all the same
+            log(undo)
+            raise
+        if res.ok:
+            log(undo)
+            report.restore.append(undo)
+        return res
+
     for st, br in safe:
-        res = await git.delete_branch(st.path, br.name, br.sha)
+        undo = f'git -C "{st.path}" branch {br.name} {br.sha}'
+        res = await delete(git.delete_branch(st.path, br.name, br.sha), undo)
         if res.ok:
             deleted.append((st, br))
-            report.restore.append(f'git -C "{st.path}" branch {br.name} {br.sha}')
         else:
             report.failed.append(f"{st.name} {br.name}: {res.message}")
     report.branches = len(deleted)
     for st, remote in orphaned_remotes(deleted):
-        res = await git.remove_remote(st.path, remote.name)
+        undo = f'git -C "{st.path}" remote add {remote.name} {remote.url}'
+        res = await delete(git.remove_remote(st.path, remote.name), undo)
         if res.ok:
             report.remotes += 1
-            report.restore.append(f'git -C "{st.path}" remote add {remote.name} {remote.url}')
         else:
             report.failed.append(f"{st.name} remote {remote.name}: {res.message}")
     return report

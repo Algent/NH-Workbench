@@ -841,6 +841,7 @@ class MainWindow(QMainWindow):
         room = self.screen().availableGeometry().width()
         self.resize(min(max(1400, self.toolbar.sizeHint().width()), max(room, 1400)), 820)  # large text needs more
         self._warn_key_clashes()
+        self.load: concurrent.futures.Future | None = None
         self._rescan()
         self.run(self.wb.check_tool())
         self.refresh_timer = QTimer(self)  # checked every minute, so a new interval applies without a restart
@@ -1043,7 +1044,7 @@ class MainWindow(QMainWindow):
         """Wrap fn so that calling it from the asyncio thread runs it on the Qt thread."""
         return lambda *args: self.post(lambda: fn(*args))
 
-    def run(self, coro: Coroutine) -> None:
+    def run(self, coro: Coroutine) -> concurrent.futures.Future:
         future = self.loop.submit(coro)
 
         def done(f: concurrent.futures.Future) -> None:
@@ -1052,6 +1053,7 @@ class MainWindow(QMainWindow):
                 self.post(lambda: self._notify(f"Failed: {f.exception()}", True))
 
         future.add_done_callback(done)
+        return future
 
     def _then(self, coro: Coroutine, callback: Callable[[object], object]) -> None:
         """Run coro in the background, then callback with its result on the Qt thread."""
@@ -1073,8 +1075,11 @@ class MainWindow(QMainWindow):
 
     async def _end_work(self) -> None:
         """Cancel what runs, but let git finish what it is writing: killed halfway it leaves the checkout stuck."""
-        for task in self.loop.tasks - {asyncio.current_task()}:
+        tasks = self.loop.tasks - {asyncio.current_task()}
+        for task in tasks:
             task.cancel()
+        if tasks:  # they stop their processes, and remove half a clone
+            await asyncio.wait(tasks, timeout=10)
         while proc.writing:
             await asyncio.sleep(0.05)
 
@@ -1369,7 +1374,9 @@ class MainWindow(QMainWindow):
     def _rescan(self, fetch: bool = False) -> None:
         if self._start("Fetching" if fetch else "Scanning", None) is not None:
             self.last_loaded = time.monotonic()
-            self.run(self.wb.load(fetch))
+            if self.load is not None:  # it may still be asking GitHub about what was there before
+                self.load.cancel()
+            self.load = self.run(self.wb.load(fetch))
 
     def _auto_refresh(self) -> None:
         """Rescan like Rescan does once the interval has passed, unless something else is going on."""
@@ -1453,6 +1460,10 @@ class MainWindow(QMainWindow):
             self._notify(views.READER_CHANGED)
         return True
 
+    def open_tool_folder(self, which: str) -> None:
+        if error := open_folder(which):
+            self._notify(error, True)
+
     def refresh_pack(self) -> None:
         if self._start("Downloading the pack data", []) is not None:
             self.run(self.wb.refresh_pack())
@@ -1521,8 +1532,8 @@ class MainWindow(QMainWindow):
             letters["sort"]: ("sort", self._cycle_sort),
             letters["stop"]: ("", self._stop),
             letters["extras"]: ("", self.open_settings),
-            letters["open_config"]: ("", lambda: open_folder("config")),
-            letters["open_logs"]: ("", lambda: open_folder("logs")),
+            letters["open_config"]: ("", lambda: self.open_tool_folder("config")),
+            letters["open_logs"]: ("", lambda: self.open_tool_folder("logs")),
             letters["open_files"]: ("open_files", lambda: self._act("folder")),
             letters["open_terminal"]: ("open_terminal", lambda: self._act("terminal")),
             letters["quit"]: ("", self.close),
@@ -1734,7 +1745,7 @@ class MainWindow(QMainWindow):
             kept = ops.kept_branches(self.cfg, st)
             dialog = KeepDialog(self, st, kept)
             if dialog.exec() and sorted(dialog.chosen()) != sorted(kept):
-                self.apply_settings(ops.keep_settings(self.cfg, st, dialog.chosen()))
+                self.apply_settings(ops.keep_settings(self.cfg, st, dialog.chosen(), self.model.rows))
         elif action_id == "main_branch":
             current = repo.tracked_branch or ""
             names = ["", *(b.name for b in st.branches)]

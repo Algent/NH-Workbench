@@ -217,3 +217,23 @@ async def test_a_build_with_an_unknown_format_is_left_out(source, cfg):
     assert gt5(info) == "5.10" and "Could not read the versions of 2.9.3" in info.warning
     names = [b.name for b in info.builds]
     assert "2.9.0-RC-2" in names and not {"experimental", "2.9.3"} & set(names)
+
+
+async def test_a_refresh_cut_off_leaves_no_lock(tmp_path, monkeypatch):
+    import asyncio
+
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    locks = [tmp_path / ".git" / "index.lock", tmp_path / ".git" / "info" / "sparse-checkout.lock"]
+
+    async def run(*_, **__):
+        for lock in locks:
+            lock.touch()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(daxxl, "run", run)
+    task = asyncio.create_task(daxxl._git(tmp_path, "checkout"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not any(lock.exists() for lock in locks)

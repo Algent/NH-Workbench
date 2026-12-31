@@ -62,6 +62,7 @@ class Workbench:
         self.waiting: set[str] = set()  # repos (paths) the batch has yet to start on
         self.working: set[str] = set()  # repos it is on now
         self.unlinked = False  # pack data came in during a batch: link it to every repo when the batch ends
+        self.rescan_owed = False  # a load waits for the job in progress; one that replaces it waits too
         self.loading = asyncio.Lock()  # held by a load until it has ended, also when a newer one cancelled it
         self.stopping = asyncio.Event()  # stop() was called: the job in progress starts nothing more
         self.cuttable: set[asyncio.Future] = set()  # work that stop() can cancel halfway
@@ -157,12 +158,15 @@ class Workbench:
         """Scan (or fetch) every repo and load the PRs and the pack data.
 
         The pack data, your PRs and review requests do not need the repos: they load during the scan. The PRs of
-        local branches do, and wait for it. wait: for the batch in progress too, instead of being refused."""
+        local branches do, and wait for it. wait: for the job in progress too, instead of being refused."""
         worker = ops.fetch_repo if fetch else ops.scan_repo
         label = "Fetching" if fetch else "Scanning"
+        self.rescan_owed = self.rescan_owed or wait
+        while self.rescan_owed and self.depth:  # not in _loading_prs: the job may be waiting for the PRs
+            await asyncio.sleep(0.1)
         with self._loading_prs():
             async with self.loading:
-                while wait and self.busy:
+                while self.rescan_owed and self.busy:
                     await asyncio.sleep(0.1)
                 # Independent sources: none of them should hold the others up.
                 early = asyncio.gather(self._load_pack(), self._load_mine(), self._load_reviews(quiet=True))
@@ -171,6 +175,10 @@ class Workbench:
                 except BaseException:
                     early.cancel()
                     raise
+                if scanned is not False:
+                    self.rescan_owed = False
+                if scanned is None:
+                    self.prs_error = "the scan was stopped"
                 await (asyncio.gather(early, self._load_prs()) if scanned else early)
         if not self.depth:  # the pack data can come last, and count commits
             self.on_progress("", 0, 0)
@@ -243,14 +251,18 @@ class Workbench:
 
     async def _load_prs(self) -> None:
         """The PRs of the local branches. Not a job: the repos can be worked on while GitHub answers."""
+        replaced = False
         try:
             with self._loading_prs():
                 await self._find_prs()
         except Stopped as e:
             self.prs_error = "the GitHub lookup was stopped"
             self.notify(str(e), "information")
+        except asyncio.CancelledError:  # by a newer load, whose progress shows already
+            replaced = True
+            raise
         finally:
-            if not self.depth:  # a job of its own tells when it is over
+            if not self.depth and not replaced:  # a job of its own tells when it is over
                 self.on_progress("", 0, 0)
 
     async def _find_prs(self) -> None:
@@ -277,9 +289,9 @@ class Workbench:
         elif error and not quiet:
             self.notify(f"{what}: {error}", "warning")
 
-    async def _load_mine(self) -> None:
+    async def _load_mine(self, quiet: bool = True) -> None:
         items, error = await github.fetch_mine()
-        self._tell_gh("Your PRs", error, quiet=True)
+        self._tell_gh("Your PRs", error, quiet)
         if error not in github.SETUP_ERRORS:  # the one query every load makes
             self.gh_problem = ""
         if items or not error:
@@ -295,9 +307,12 @@ class Workbench:
 
     async def reload_prs(self) -> None:
         """Load your PRs, review requests and branch PRs again, without rescanning the repos."""
+
+        async def loads() -> None:
+            await asyncio.gather(self._load_prs(), self._load_mine(quiet=False), self._load_reviews())
+
         async with self.job():
-            loads = asyncio.gather(self._load_prs(), self._load_mine(), self._load_reviews())
-            await self._cuttable(loads, "Stopped: the PRs shown are the earlier ones")
+            await self._cuttable(loads(), "Stopped: the PRs shown are the earlier ones")
 
     async def toggle_team(self, on: bool) -> None:
         """Show or hide the review requests that reach you through a team."""
@@ -383,6 +398,7 @@ class Workbench:
     async def checkout(self, item: ReviewItem, st: RepoState) -> None:
         """Check out a pull request in its local repo."""
         async with self.job():
+            self.on_progress(f"Asking GitHub about #{item.pr.number}", 0, 1)
             asked = github.pr_head(item.repo, item.pr.number, self.cfg.clone_protocol)
             head, error = await self._cuttable(asked, f"Stopped: #{item.pr.number} is not checked out")
             if not head:
@@ -437,8 +453,8 @@ class Workbench:
                         return
                     yield item
 
-            report = await ops.cleanup(until_stopped())
-            note, failed = views.finish_cleanup(report)
+            report = await ops.cleanup(until_stopped(), views.log_undo)
+            note, failed = views.cleanup_note(report)
             if self.stopping.is_set():
                 note = f"Stopped. {note}"
             touched = list({st.path for st, _ in safe})
@@ -452,6 +468,7 @@ class Workbench:
     async def clone(self, entry: PackEntry) -> None:
         """Clone a pack mod into the root, then scan it so it shows up with the other checkouts."""
         async with self.job():
+            self.on_progress(f"Cloning {entry.repo}", 0, 1)
             clone = pack.clone(entry, self.cfg.root, self.cfg.clone_protocol)
             res = await self._cuttable(clone, f"Stopped cloning {entry.repo}")
             if not res.ok:
@@ -555,6 +572,7 @@ class Workbench:
 
     async def check_setup(self) -> list[setup_check.Check] | None:
         async with self.job():
+            self.on_progress("Checking the setup", 0, 1)
             return await self._cuttable(setup_check.run_checks(self.cfg), "Stopped checking the setup")
 
     async def install_skill(self, agents: list[str]) -> None:

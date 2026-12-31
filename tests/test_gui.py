@@ -1102,3 +1102,41 @@ def test_closing_lets_git_finish_what_it_writes(window, tmp_path):
     window.close()
     assert ended and ended[0] - start > 2.5 and not proc.writing
     window.close()  # nothing left to wait for
+
+
+def test_closing_mid_fetch_leaves_no_process(window, tmp_path):
+    from test_proc import _alive, _launcher
+
+    from nh_workbench import proc
+
+    loaded(window)
+    pid_file = tmp_path / "child.pid"
+    window.run(proc.run(sys.executable, "-c", _launcher(pid_file)))
+    wait_for(lambda: pid_file.exists() and pid_file.read_text())
+    window.close()
+    assert not _alive(int(pid_file.read_text()))
+
+
+def test_a_rescan_does_not_wait_for_an_older_github_lookup(window, sandbox, monkeypatch):
+    import asyncio
+
+    loaded(window)
+    lookups = []
+
+    async def slow(states, **_):
+        lookups.append(1)
+        await asyncio.sleep(60 if len(lookups) == 1 else 0)
+        return github.PrData()
+
+    monkeypatch.setattr(github, "fetch_prs", slow)
+    window._rescan()
+    wait_for(lambda: lookups and not window.running)
+    window._rescan()
+    wait_for(lambda: len(lookups) == 2 and not window.running, 15)
+    assert window.model.rows
+
+
+def test_a_folder_that_does_not_open_is_told(window, monkeypatch):
+    monkeypatch.setattr("nh_workbench.gui_settings.proc.open_path", lambda path: "Could not open it")
+    window.open_tool_folder("logs")
+    assert window.message.text() == "Could not open it"

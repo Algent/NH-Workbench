@@ -144,19 +144,24 @@ async def update(checkout: Path, st: ReaderState) -> tuple[ReaderState, str]:
 
 
 async def only_lock_changed(checkout: Path) -> bool:
-    """The checkout's one change is the spark tool's version in uv.lock: what an update of it leaves."""
+    """The checkout's one change is uv.lock, with no version changed but the spark tool's: what an update of it
+    leaves. It can also bring or drop packages the spark tool needs, and a newer uv writes the file its own way."""
     res, committed = await asyncio.gather(
         git(checkout, "status", "--porcelain"), git(checkout, "show", f"HEAD:./{LOCK}")
     )
     if not (res.ok and committed.ok) or [line[3:] for line in res.out.splitlines()] != [LOCK]:
         return False
 
-    def others(text: str) -> dict:
-        data = tomllib.loads(text)
-        return {**data, "package": [p for p in data.get("package", []) if p.get("name") != SPARK]}
+    def others(text: str) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for p in tomllib.loads(text).get("package", []):
+            if p.get("name") != SPARK:
+                found.setdefault(p.get("name"), set()).add(p.get("version"))
+        return found
 
     try:
-        return others(committed.out) == others((checkout / LOCK).read_text(encoding="utf-8"))
+        before, now = others(committed.out), others((checkout / LOCK).read_text(encoding="utf-8"))
+        return all(now.get(name, versions) == versions for name, versions in before.items())
     except (OSError, ValueError):
         return False
 

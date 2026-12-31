@@ -320,8 +320,8 @@ def branches(
     if not typer.confirm(f"Delete these {len(safe)} local branches?"):
         raise typer.Exit(0)
 
-    report = asyncio.run(ops.cleanup(safe))
-    note, _ = views.finish_cleanup(report)
+    report = asyncio.run(ops.cleanup(safe, views.log_undo))
+    note, _ = views.cleanup_note(report)
     out.print(f"[green]{note}", soft_wrap=True)
     for line in report.restore:
         out.print(f"  [dim]{line}", soft_wrap=True)

@@ -167,5 +167,9 @@ async def test_only_the_spark_tools_own_lock_change_is_put_back(sandbox):
     sandbox.git(sandbox.work, "commit", "-q", "-m", "lock")
     write("0.1.7", "14.0")
     assert await spark_update.only_lock_changed(sandbox.work)
+    lock_file = sandbox.work / "uv.lock"
+    text = lock_file.read_text("utf-8").replace("version = 1\n", "version = 1\nrevision = 3\n", 1)
+    lock_file.write_text(f'{text}[[package]]\nname = "new-dependency"\nversion = "1.0"\n', encoding="utf-8")
+    assert await spark_update.only_lock_changed(sandbox.work)
     write("0.1.7", "15.0")  # an edit of the user's own
     assert not await spark_update.only_lock_changed(sandbox.work)

@@ -100,8 +100,14 @@ def test_no_new_pr_for_main_unpushed_or_known_branches():
 
     assert label(repo(origin=ORG)) == "Open a new PR into GTNewHorizons/Mod master"
     assert label(repo(origin=ORG, head="master")) == "Open on GitHub"
-    for change in ({"upstream": None}, {"upstream": "origin/master"}, {"gone": True}):
+    for change in (
+        {"upstream": None},
+        {"upstream": "origin/master"},
+        {"upstream": "origin/release/2.8.x"},
+        {"gone": True},
+    ):
         st = repo(origin=ORG)
+        st.release_branches = ["release/2.8.x"]
         for name, value in change.items():
             setattr(st.current, name, value)
         assert label(st) == "Open on GitHub", change
