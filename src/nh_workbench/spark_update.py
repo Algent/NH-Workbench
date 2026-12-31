@@ -3,6 +3,7 @@ uv.lock, and the launchers (or uv run) install what the lock names at the next s
 (spark_reader in the config), it is left alone: pulling is how that one updates."""
 
 import asyncio
+import http.client
 import json
 import shutil
 import tomllib
@@ -118,7 +119,7 @@ async def check(checkout: Path | None) -> ReaderState:
     st = ReaderState(installed(), locked(checkout))
     try:
         data = await asyncio.to_thread(_fetch)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         st.error = str(getattr(e, "reason", e))
         return st
     current = _version(st.locked or st.installed)
@@ -143,9 +144,21 @@ async def update(checkout: Path, st: ReaderState) -> tuple[ReaderState, str]:
 
 
 async def only_lock_changed(checkout: Path) -> bool:
-    """The checkout's one change is uv.lock: what a spark tool update leaves."""
-    res = await git(checkout, "status", "--porcelain")
-    return res.ok and [line[3:] for line in res.out.splitlines()] == [LOCK]
+    """The checkout's one change is the spark tool's version in uv.lock: what an update of it leaves."""
+    res, committed = await asyncio.gather(
+        git(checkout, "status", "--porcelain"), git(checkout, "show", f"HEAD:./{LOCK}")
+    )
+    if not (res.ok and committed.ok) or [line[3:] for line in res.out.splitlines()] != [LOCK]:
+        return False
+
+    def others(text: str) -> dict:
+        data = tomllib.loads(text)
+        return {**data, "package": [p for p in data.get("package", []) if p.get("name") != SPARK]}
+
+    try:
+        return others(committed.out) == others((checkout / LOCK).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
 
 
 async def restore_lock(checkout: Path) -> bool:

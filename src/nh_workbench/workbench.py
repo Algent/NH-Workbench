@@ -62,6 +62,7 @@ class Workbench:
         self.waiting: set[str] = set()  # repos (paths) the batch has yet to start on
         self.working: set[str] = set()  # repos it is on now
         self.unlinked = False  # pack data came in during a batch: link it to every repo when the batch ends
+        self.loading = asyncio.Lock()  # held by a load until it has ended, also when a newer one cancelled it
         self.stopping = asyncio.Event()  # stop() was called: the job in progress starts nothing more
         self.cuttable: set[asyncio.Future] = set()  # work that stop() can cancel halfway
         self.stopping_mirror = asyncio.Event()
@@ -152,22 +153,27 @@ class Workbench:
 
     # --- loading -------------------------------------------------------------
 
-    async def load(self, fetch: bool = False) -> None:
+    async def load(self, fetch: bool = False, wait: bool = False) -> None:
         """Scan (or fetch) every repo and load the PRs and the pack data.
 
         The pack data, your PRs and review requests do not need the repos: they load during the scan. The PRs of
-        local branches do, and wait for it."""
+        local branches do, and wait for it. wait: for the batch in progress too, instead of being refused."""
         worker = ops.fetch_repo if fetch else ops.scan_repo
-        # Independent sources: none of them should hold the others up.
-        early = asyncio.gather(self._load_pack(), self._load_mine(), self._load_reviews(quiet=True))
         label = "Fetching" if fetch else "Scanning"
         with self._loading_prs():
-            try:
-                scanned = await self.batch(label, lambda p: worker(self.cfg, p), reset=True)
-            except BaseException:
-                early.cancel()
-                raise
-            await (asyncio.gather(early, self._load_prs()) if scanned else early)
+            async with self.loading:
+                while wait and self.busy:
+                    await asyncio.sleep(0.1)
+                # Independent sources: none of them should hold the others up.
+                early = asyncio.gather(self._load_pack(), self._load_mine(), self._load_reviews(quiet=True))
+                try:
+                    scanned = await self.batch(label, lambda p: worker(self.cfg, p), reset=True)
+                except BaseException:
+                    early.cancel()
+                    raise
+                await (asyncio.gather(early, self._load_prs()) if scanned else early)
+        if not self.depth:  # the pack data can come last, and count commits
+            self.on_progress("", 0, 0)
 
     async def batch(
         self,
@@ -248,10 +254,12 @@ class Workbench:
                 self.on_progress("", 0, 0)
 
     async def _find_prs(self) -> None:
-        lookup = github.fetch_prs(self.states.values(), on_step=partial(self._step, "Asking GitHub about PRs"))
+        step = partial(self._step, "Asking GitHub about PRs")
+        lookup = github.fetch_prs(self.states.values(), on_step=step, org=self.cfg.org)
         data = await self._cuttable(lookup, "Stopped asking GitHub about PRs")
+        known = data.error == self.prs_error and bool(data.canonical)  # a repo without access stays so: told once
         self.prs_error = data.error
-        self._tell_gh("PR status unavailable", data.error)
+        self._tell_gh("PR status unavailable", data.error, quiet=known)
         if data.prs or data.canonical or not data.error:
             self.prs = data
             github.attach(self.states.values(), data)
@@ -386,7 +394,7 @@ class Workbench:
             if new and new.note:
                 failed = new.note.kind == "failed"
                 if not failed and new.head:
-                    self.prs.prs[(new.name, new.head)] = item.pr  # link the PR now, not at the next PR reload
+                    self.prs.prs[(str(new.path), new.head)] = item.pr  # link the PR now, not at the next PR reload
                     github.attach([new], self.prs)
                     self._changed()
                 self.notify(f"{st.name}: {new.note.text}", "error" if failed else "information")

@@ -1,4 +1,7 @@
+import asyncio
 from pathlib import Path
+
+import pytest
 
 from nh_workbench import git, ops, render
 from nh_workbench.config import Config, RepoConfig
@@ -461,3 +464,105 @@ async def test_built_jars_of_org_repos(sandbox):
     assert freed == 20 and failed == []
     assert sorted(p.name for p in (sandbox.work / "build" / "libs").iterdir()) == ["notes.txt"]
     assert len(list((other / "build" / "libs").iterdir())) == 3  # not an org repo: untouched
+
+
+async def test_cancelled_writes_finish(sandbox, monkeypatch):
+    """Quitting mid-pull or mid-switch must not leave git's lock and half the files behind."""
+    many = sandbox.root.parent / "many"
+    sandbox.git(sandbox.root, "clone", "-q", str(sandbox.origin), str(many))
+    for i in range(1500):
+        (many / f"f{i}.txt").write_text(f"{i}\n" * 50, encoding="utf-8")
+    sandbox.git(many, "add", ".")
+    sandbox.git(many, "commit", "-q", "-m", "many")
+    sandbox.git(many, "push", "-q", "origin", "master")
+    sandbox.git(sandbox.work, "fetch", "-q")
+    pull = asyncio.create_task(git.git(sandbox.work, "merge", "--ff-only", "-q", "origin/master"))
+    while not (sandbox.work / "f0.txt").exists() and not pull.done():
+        await asyncio.sleep(0.002)
+    pull.cancel()
+    await asyncio.sleep(0)
+    pull.cancel()  # as asyncio.run does when it closes
+    with pytest.raises(asyncio.CancelledError):
+        await pull
+    assert not (sandbox.work / ".git" / "index.lock").exists()
+    assert sandbox.git(sandbox.work, "status", "--porcelain") == "" and (sandbox.work / "f1499.txt").exists()
+    assert sandbox.sha(sandbox.work) == sandbox.sha(sandbox.work, "origin/master")
+
+
+async def test_switching_looks_at_the_files_as_they_are_now(sandbox):
+    work = sandbox.work
+    sandbox.git(work, "checkout", "-q", "-b", "done")
+    old = await ops.scan_repo(sandbox.cfg, work)
+    (work / "first.txt").write_text("edited since", encoding="utf-8")
+    for st in (
+        await ops.to_main(sandbox.cfg, old),
+        await ops.checkout_pr(sandbox.cfg, old, PrHead(7, "o/r", "", "", "")),
+    ):
+        assert st.note.kind == "failed" and "uncommitted" in st.note.text and st.head == "done"
+    sandbox.git(work, "checkout", "-q", "--", "first.txt")
+    sandbox.git(work, "checkout", "-q", "-b", "other")
+    st = await ops.to_main(sandbox.cfg, old)
+    assert st.head == "other" and "now on other" in st.note.text
+
+
+async def test_branches_protected_from_a_worktree_are_kept(sandbox):
+    sandbox.git(sandbox.work, "branch", "done")
+    tree = sandbox.root / "tree"
+    sandbox.git(sandbox.work, "worktree", "add", "-q", "-b", "side", str(tree))
+    sandbox.cfg.repos["tree"] = RepoConfig(keep_branches=("done",))  # as saved by earlier versions
+    main, linked = [await ops.scan_repo(sandbox.cfg, p) for p in (sandbox.work, tree)]
+    assert main.branch("done").keep and linked.branch("done").keep
+    name = sandbox.work.name
+    assert ops.keep_settings(sandbox.cfg, linked, ["done", "side"]) == [
+        (("repos", "tree", "keep_branches"), None),
+        (("repos", name, "keep_branches"), ["done", "side"]),
+    ]
+    assert ops.keep_settings(sandbox.cfg, main, [])[-1] == (("repos", name, "keep_branches"), None)
+
+
+async def test_submodules_are_not_worktrees(sandbox):
+    outer = sandbox.root / "outer"
+    sandbox.git(sandbox.root, "init", "-q", str(outer))
+    sandbox.git(outer, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(sandbox.origin), "sub")
+    st = await ops.scan_repo(sandbox.cfg, outer / "sub")
+    assert not st.error and st.worktree_of is None and st.worktrees == []
+    sandbox.git(outer / "sub", "worktree", "add", "-q", "-b", "side", str(sandbox.root / "side"))
+    st = await ops.scan_repo(sandbox.cfg, outer / "sub")
+    assert st.worktree_of is None and [t.branch for t in st.worktrees] == ["side"]
+
+
+def test_github_over_the_https_port():
+    url = "ssh://git@ssh.github.com:443/GTNewHorizons/Mod.git"
+    assert git.parse_remote("origin", url).slug == "GTNewHorizons/Mod"
+    assert (
+        git.remote_key(url) == git.remote_key("git@github.com:GTNewHorizons/Mod.git") == "github.com/gtnewhorizons/mod"
+    )
+    assert git.remote_key("ssh://git@git.example.com:2222/o/r") == "git.example.com/o/r"
+
+
+async def test_a_merged_branch_is_offered_once_with_worktrees(sandbox):
+    sandbox.git(sandbox.work, "branch", "done")
+    tree = sandbox.root / "tree"
+    sandbox.git(sandbox.work, "worktree", "add", "-q", "-b", "side", str(tree))
+    states = [await ops.scan_repo(sandbox.cfg, p) for p in (sandbox.work, tree)]
+    for st in states:
+        st.branch("done").pr = PrInfo(1, "MERGED", False, None, None, st.branch("done").sha, "", "")
+    safe, _ = await ops.cleanup_candidates(states)
+    assert [(st.name, br.name) for st, br in safe] == [(sandbox.work.name, "done")]
+
+
+def test_discover_skips_the_mirror_and_unreadable_folders(sandbox, monkeypatch):
+    mirror, locked = sandbox.root / "mirror", sandbox.root / "locked"
+    sandbox.git(sandbox.root, "clone", "-q", str(sandbox.origin), str(mirror / "Mod"))
+    locked.mkdir()
+    exists = Path.exists
+
+    def denied(self, **kw):
+        if locked in self.parents:
+            raise PermissionError(13, "denied")
+        return exists(self, **kw)
+
+    monkeypatch.setattr(Path, "exists", denied)
+    assert [p.name for p in ops.discover(sandbox.cfg)] == ["Mod", sandbox.work.name]
+    sandbox.cfg.mirror_root = mirror
+    assert ops.discover(sandbox.cfg) == [sandbox.work]

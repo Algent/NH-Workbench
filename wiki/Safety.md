@@ -24,7 +24,7 @@ folder. A fork remote that no branch uses any more is removed too.
 
 ## PR checkout
 
-`c` on a PR tab refuses a repo with uncommitted changes. A PR from the org repo checks out its own branch name.
+`c` on a PR tab refuses a repo with uncommitted changes, as does switching to main. A PR from the org repo checks out its own branch name.
 A PR from a fork becomes `PR-<number>`, tracking the fork's branch through a remote named after its owner
 (added when missing). It then shows behind or gone like any other branch, and the cleanup deletes it, and that
 remote, once merged. Pressing `c` again switches back to the branch and fast-forwards it.
@@ -32,7 +32,7 @@ remote, once merged. Pressing `c` again switches back to the branch and fast-for
 ## Worktrees
 
 Worktrees under the root are listed with a `↳` and the repo they belong to. A branch checked out in another
-working tree is never moved, switched to or deleted from elsewhere.
+working tree is never moved, switched to or deleted from elsewhere. Protecting a branch protects it in all of them.
 
 ## Forks
 
@@ -45,6 +45,8 @@ Stop (`k`) starts no other repo, but git finishes the ones it is on: killed half
 checkout behind. Reading, asking GitHub and cloning are cut off at once, and a clone cut off is removed. A cleanup
 stopped while it switches repos to main deletes nothing. A stopped source mirror sync is completed by the next
 one. Jar downloads and updates of the tool run to their end.
+
+Quitting stops everything, but waits for a merge or a switch in progress.
 
 ## Built jars
 

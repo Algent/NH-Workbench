@@ -63,7 +63,13 @@ class Data:
 
     def manifest(self, name: str) -> dict:
         """A build's manifest with mods by name, GitHub and external ones apart, as those up to 2.8.4 are written:
-        later ones list catalog ids."""
+        later ones list catalog ids. Raises FormatError."""
+        try:
+            return self._manifest(name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise FormatError(f"{type(e).__name__}: {e}") from e
+
+    def _manifest(self, name: str) -> dict:
         raw = _json(self.folder / "releases" / "manifests" / f"{name}.json")
         if raw.get("schema_version", 1) == 1:
             return raw

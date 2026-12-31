@@ -153,3 +153,19 @@ async def test_self_update_keeps_the_spark_update(sandbox, fake_uv, monkeypatch:
     st, message, updated = await views.update_tool(sandbox.cfg, st)
     assert updated and sandbox.sha(sandbox.work) == tip, message
     assert spark_update.locked(sandbox.work) == "2.0" and len(fake_uv) == 1
+
+
+async def test_only_the_spark_tools_own_lock_change_is_put_back(sandbox):
+    def write(spark: str, other: str) -> None:
+        packages = "".join(
+            f'[[package]]\nname = "{n}"\nversion = "{v}"\n\n' for n, v in (("sparknh-reader", spark), ("rich", other))
+        )
+        (sandbox.work / "uv.lock").write_text(f"version = 1\n\n{packages}", encoding="utf-8")
+
+    write("0.1.6", "14.0")
+    sandbox.git(sandbox.work, "add", "uv.lock")
+    sandbox.git(sandbox.work, "commit", "-q", "-m", "lock")
+    write("0.1.7", "14.0")
+    assert await spark_update.only_lock_changed(sandbox.work)
+    write("0.1.7", "15.0")  # an edit of the user's own
+    assert not await spark_update.only_lock_changed(sandbox.work)

@@ -206,7 +206,8 @@ class MirrorWindow(QDialog):
 
     def _open_folder(self) -> None:
         if self.root is not None:
-            proc.open_path(self.root)
+            if error := proc.open_path(self.root):
+                self.owner._notify(error, True)
 
     def _setup_agents(self) -> None:
         where = self.agents.mapToGlobal(self.agents.rect().bottomLeft())

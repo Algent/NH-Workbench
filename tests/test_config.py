@@ -124,3 +124,34 @@ def test_old_config_is_copied_when_it_cannot_move(tmp_path, monkeypatch):
     new = config.config_path()
     assert move_old_dirs() == [(old / "config.toml", new)]
     assert config.load().root.as_posix() == "C:/somewhere" and (old / "config.toml").is_file()
+
+
+@pytest.mark.parametrize("text", ['repos.Foo.group = "x"\norg = "O"\n', 'repos = {Foo = {group = "x"}}\norg = "O"\n'])
+def test_save_setting_never_breaks_the_file(tmp_path, text):
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    try:
+        config.save_setting(("repos", "Bar", "group"), "y", path)
+    except config.ConfigError as e:
+        assert "repos.Bar.group" in str(e) and path.read_text("utf-8") == text
+    cfg = config.load(path=path)
+    assert cfg.org == "O" and cfg.repo("Foo").group == "x"
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'org = "\xe9"\n',
+        b"keys = 1\n",
+        b"repos = 1\n",
+        b"[repos]\nFoo = 1\n",
+        b'[pack.sources]\nFoo = "o/r"\n',
+        b"pack = 1\n",
+    ],
+)
+def test_a_wrong_config_is_told(tmp_path, content):
+    path = tmp_path / "config.toml"
+    path.write_bytes(content)
+    with pytest.raises(config.ConfigError, match="config.toml"):
+        config.load(path=path)

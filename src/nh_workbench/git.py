@@ -10,8 +10,9 @@ from pathlib import Path
 from .models import Branch, Outcome, Remote, RepoState, Worktree
 from .proc import TIMED_OUT, Result, run
 
-_GITHUB = re.compile(r"github\.com[:/]([^/]+)/(.+?)(?:\.git)?/?$", re.IGNORECASE)
-_REMOTE = re.compile(r"^(?:\w+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.+?)(?:\.git)?/?$")
+# With a scheme the host can have a port: ssh://git@ssh.github.com:443/owner/name.
+_GITHUB = re.compile(r"(?:://[^/]*?github\.com(?::\d+)?/|github\.com[:/])([^/]+)/(.+?)(?:\.git)?/?$", re.IGNORECASE)
+_REMOTE = re.compile(r"^(?:\w+://(?:[^@/]+@)?([^/:]+)(?::\d+)?/+|(?:[^@/]+@)?([^/:]+)[:/]+)(.+?)(?:\.git)?/?$")
 _TRACK = re.compile(r"(ahead|behind) (\d+)")
 _REF_FORMAT = "%00".join(
     [
@@ -35,14 +36,21 @@ _IN_PROGRESS = {
 }
 
 
+_WRITES = {"merge", "switch", "checkout", "clean", "branch", "remote", "config"}
+
+
 async def git(repo: Path, *args: str, timeout: float = 120) -> Result:
-    return await run("git", "-C", str(repo), *args, timeout=timeout)
+    writes = args[0] in _WRITES or (args[0] == "fetch" and "." in args)  # from itself: moves a local branch
+    return await run("git", "-C", str(repo), *args, timeout=timeout, writes=writes)
 
 
 def remote_key(url: str | None) -> str | None:
     """host/owner/name in lower case for any https or ssh remote URL, whatever the forge."""
     m = _REMOTE.search(url or "")
-    return f"{m[1]}/{m[2]}".lower() if m else None
+    if not m:
+        return None
+    host = (m[1] or m[2]).lower().replace("ssh.github.com", "github.com")
+    return f"{host}/{m[3]}".lower()
 
 
 def parse_remote(name: str, url: str) -> Remote:
@@ -141,13 +149,16 @@ async def read_state(
     path: Path, tracked_override: str | None = None, slug_branches: dict[str, str] | None = None
 ) -> RepoState:
     st = RepoState(path=path, name=path.name)
-    # Most repos have no other working tree: not asking saves a process each.
-    linked = (path / ".git").is_file() or (path / ".git" / "worktrees").is_dir()
+    # Most repos have no other working tree: not asking saves a process each. A .git file alone is no sign of one:
+    # submodules have it too.
+    git_dir = _git_dir(path)
+    linked = (git_dir / "commondir").is_file()
+    has_trees = linked or (git_dir / "worktrees").is_dir()
     status, refs, urls, trees = await asyncio.gather(
         git(path, "status", "--porcelain=v2", "--branch", "--show-stash"),
         git(path, "for-each-ref", f"--format={_REF_FORMAT}", "refs/heads", "refs/remotes/origin/HEAD", _RELEASE_REFS),
         git(path, "config", "--get-regexp", r"^remote\..*\.url$"),
-        git(path, "worktree", "list", "--porcelain") if linked else asyncio.sleep(0, None),
+        git(path, "worktree", "list", "--porcelain") if has_trees else asyncio.sleep(0, None),
     )
     if not status.ok or not refs.ok:
         st.error = (status if not status.ok else refs).message
@@ -157,6 +168,9 @@ async def read_state(
     st.branches, origin_head, st.release_branches = parse_refs(refs.out)
     if trees and trees.ok:
         st.worktrees, st.worktree_of = parse_worktrees(trees.out, path)
+        if not linked:  # a submodule's list names its git folder as the main working tree
+            st.worktree_of = None
+            st.worktrees = [t for t in st.worktrees if t.path.resolve() != git_dir.resolve()]
     for line in urls.out.splitlines():
         key, _, url = line.partition(" ")
         name = key.removeprefix("remote.").removesuffix(".url")
@@ -238,7 +252,7 @@ async def safe_pull(st: RepoState, dry_run: bool = False) -> Outcome:
         return Outcome("planned", f"{label}+{behind}", behind)
 
     if on_tracked:
-        res = await git(st.path, "merge", "--ff-only", up_ref, timeout=300)
+        res = await git(st.path, "merge", "--ff-only", "-q", up_ref, timeout=300)
     else:
         # Local fetch: git itself refuses non-fast-forwards and checked-out branches.
         refspec = f"{up_ref}:refs/heads/{t}"

@@ -741,7 +741,7 @@ async def test_cleanup_switches_parked_repos_to_main_first(sandbox, offline, mon
     async def merged(states, **_):
         data = github.PrData()
         for number, (name, tip) in enumerate(tips.items(), 1):
-            data.prs[("repo", name)] = PrInfo(number, "MERGED", False, None, None, tip, "", "")
+            data.prs[(str(sandbox.work), name)] = PrInfo(number, "MERGED", False, None, None, tip, "", "")
         return data
 
     monkeypatch.setattr(github, "fetch_prs", merged)

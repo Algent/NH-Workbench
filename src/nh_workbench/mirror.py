@@ -113,7 +113,7 @@ def targets(entries: Iterable[PackEntry]) -> list[Target]:
 
 
 def is_mirror(root: Path) -> bool:
-    return (root / INDEX_JSON).is_file()
+    return last_sync(root) is not None
 
 
 def _repos_in(root: Path) -> list[Path]:
@@ -139,7 +139,7 @@ def last_sync(root: Path) -> tuple[str, int] | None:
     try:
         data = json.loads((root / INDEX_JSON).read_text(encoding="utf-8"))
         when = datetime.fromisoformat(data["synced"]).astimezone().strftime("%Y-%m-%d %H:%M")
-        return when, len(data.get("repos", []))
+        return when, len(data["repos"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -168,8 +168,10 @@ async def _local_keys(paths: list[Path]) -> dict[str, Path]:
 async def _guard(path: Path) -> None:
     """Make pushing and committing fail, should anyone try."""
     await git.git(path, "config", "remote.origin.pushurl", PUSH_URL)
+    hooks = path / ".git" / "hooks"
     res = await git.git(path, "rev-parse", "--git-path", "hooks")
-    hooks = path / res.out.strip() if res.ok and res.out.strip() else path / ".git" / "hooks"
+    if res.ok and (path / res.out.strip()).resolve() != hooks.resolve():  # core.hooksPath: a folder all repos share
+        await git.git(path, "config", "core.hooksPath", ".git/hooks")
     try:
         hooks.mkdir(parents=True, exist_ok=True)
         hook = hooks / "pre-commit"

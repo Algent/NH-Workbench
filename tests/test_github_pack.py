@@ -1,10 +1,11 @@
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 
 from nh_workbench import git, github, ops, pack, render
 from nh_workbench.config import RepoConfig
-from nh_workbench.models import Branch, PrInfo, Remote, RepoState
+from nh_workbench.models import Branch, PackEntry, PrInfo, Remote, RepoState
 
 
 def repo(name: str = "Backhand", **remotes: str) -> RepoState:
@@ -683,3 +684,100 @@ async def test_pr_requests_are_limited_and_reported(monkeypatch):
     asked, reply = 0, (None, "timed out")  # out of reach: the requests left are not sent
     data = await github.fetch_prs(states)
     assert "timed out" in data.error and "67 more" in data.error and asked < 2 * github._AT_ONCE
+
+
+def test_a_branch_made_from_main_is_looked_up_by_its_own_name():
+    st = repo(origin="https://github.com/GTNewHorizons/Mod", me="https://github.com/me/Mod")
+    st.tracked = "master"
+    st.branches = [Branch("my-fix", "a", upstream="origin/master"), Branch("PR-5", "b", upstream="me/master")]
+    mine, theirs = (github.lookup_for(st, br) for br in st.branches)
+    assert (mine.head, mine.head_owner) == ("my-fix", "GTNewHorizons")
+    assert (theirs.head, theirs.head_owner) == ("master", "me")  # that PR really comes from someone's master
+
+
+def test_a_forks_branches_are_looked_up_where_its_prs_go():
+    urls = {"origin": "me/Mod", "up": "GTNewHorizons/Mod", "someone": "someone/Mod"}
+    st = repo("Mod", **{name: f"https://github.com/{slug}" for name, slug in urls.items()})
+    st.tracked = "master"
+    st.branches = [
+        Branch("mine", "a", upstream="origin/mine"),
+        Branch("PR-7", "b", upstream="someone/fix"),
+        Branch("team-fix", "c", upstream="up/team-fix"),
+        Branch("PR-9", "d"),
+    ]
+    (chunk,) = github._chunks([st], "GTNewHorizons")
+    asked = {base.slug: [(lk.branch, lk.head_owner, lk.number) for lk in lookups] for _, lookups, base in chunk}
+    assert asked["GTNewHorizons/Mod"] == [
+        ("mine", "me", None),
+        ("PR-7", "someone", None),
+        ("team-fix", "GTNewHorizons", None),
+        ("PR-9", "me", None),
+        ("PR-9", None, 9),
+    ]
+    assert [branch for branch, _, _ in asked["someone/Mod"]] == ["mine", "PR-9"]  # no more than before
+
+
+def test_checkouts_with_the_same_folder_name_keep_their_own_prs():
+    a, b = repo(origin="https://github.com/me/Foo"), repo(origin="https://github.com/other/Foo")
+    a.path, b.path = Path("a/Foo"), Path("b/Foo")
+    for st in (a, b):
+        st.branches = [Branch("fix", "s", upstream="origin/fix")]
+    (chunk,) = github._chunks([a, b])
+    result = github.PrData()
+    answer = {"r0": {"nameWithOwner": "me/Foo", "p0": {"nodes": [node(1, "MERGED", owner="me")]}}}
+    github.parse_response({**answer, "r1": {"nameWithOwner": "other/Foo", "p0": {"nodes": []}}}, chunk, result)
+    github.attach([a, b], result)
+    assert a.branches[0].pr.number == 1 and b.branches[0].pr is None
+    assert (a.canonical, b.canonical) == ("me/Foo", "other/Foo")
+
+
+async def test_what_github_withholds_is_told(monkeypatch):
+    from nh_workbench.proc import Result
+
+    errors = [{"type": "NOT_FOUND", "message": "gone"}]
+
+    async def run(*_, **__):
+        return Result(1, json.dumps({"data": {"r0": None, "r1": {"nameWithOwner": "o/b"}}, "errors": errors}), "")
+
+    monkeypatch.setattr(github, "run", run)
+    states = [repo("a", origin="https://github.com/o/a"), repo("b", origin="https://github.com/o/b")]
+    assert (await github.fetch_prs(states)).error is None  # a repo that is gone is an answer
+    errors.append({"type": "FORBIDDEN", "message": "Resource protected by SAML"})
+    data = await github.fetch_prs(states)
+    assert "SAML" in data.error and data.canonical == {"b": "o/b"}
+
+
+async def test_an_org_search_without_your_reviews_is_not_saved(monkeypatch, tmp_path):
+    async def fake_search(qualifier, pages=4, fields=""):
+        return ([], "timed out") if "reviewed-by" in qualifier else ([node(1)], None)
+
+    monkeypatch.setattr(github, "_search_all", fake_search)
+    monkeypatch.setattr(github, "_org_file", lambda: tmp_path / "org-prs.json")
+    found = await github.fetch_org("GTNewHorizons")
+    assert found.items and found.error == "timed out" and github.cached_org("GTNewHorizons") is None
+
+
+def test_worktrees_and_second_clones_get_the_pack_versions():
+    url = "https://github.com/GTNewHorizons/Mod"
+    main, tree, clone = repo("Mod", origin=url), repo("Mod-fix", origin=url), repo("Another", origin=url)
+    tree.worktree_of = Path("Mod")
+    port = repo("Port", origin="https://github.com/GTNewHorizons/Port", old=url)  # in the pack itself
+    entries = [
+        PackEntry("Mod", "github", "1.0", repo="GTNewHorizons/Mod"),
+        PackEntry("Port", "github", "7", repo="GTNewHorizons/Port"),
+    ]
+    for states in ([main, tree, clone, port], [port, clone, tree, main]):
+        pack.link_local(entries, states)
+        assert [st.daily for st in (main, tree, clone, port)] == ["1.0", "1.0", "1.0", "7"]
+        assert entries[0].local is main and entries[1].local is port
+
+
+def test_a_download_cut_off_halfway_is_an_error_text(tmp_path, monkeypatch):
+    import http.client
+
+    def cut(*_, **__):
+        raise http.client.IncompleteRead(b"half", 100)
+
+    monkeypatch.setattr(pack.urllib.request, "urlopen", cut)
+    assert "IncompleteRead" in pack.download_file("https://x.invalid/a.jar", tmp_path / "a.jar")
+    assert list(tmp_path.iterdir()) == []

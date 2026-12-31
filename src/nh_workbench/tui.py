@@ -524,9 +524,9 @@ class RepoApp(App[None]):
     # --- data -----------------------------------------------------------------
 
     @work(exclusive=True, group="load")
-    async def load_everything(self, fetch: bool = False) -> None:
+    async def load_everything(self, fetch: bool = False, wait: bool = False) -> None:
         self.last_loaded = time.monotonic()
-        await self.wb.load(fetch)
+        await self.wb.load(fetch, wait)
 
     @work(group="org")
     async def _open_org(self) -> None:
@@ -832,7 +832,7 @@ class RepoApp(App[None]):
         elif choice == "repo_page":
             self.open_url(repo_page(st))
         elif choice == "folder":
-            proc.open_path(st.path)
+            self._open_path(st.path)
         elif choice == "terminal":
             self._open_terminal(st)
         elif choice == "main_branch":
@@ -846,7 +846,7 @@ class RepoApp(App[None]):
             self._save_setting(("repos", st.name, "tracked_branch"), branch or None)
         elif choice == "keep":
             hint = "Branch names, separated by commas. Leave empty to protect none."
-            current = ", ".join(self.cfg.repo(st.name).keep_branches)
+            current = ", ".join(ops.kept_branches(self.cfg, st))
             answer = await self.push_screen_wait(PromptScreen(f"Branches of {st.name} to keep", current, hint))
             if answer is None:
                 return
@@ -854,7 +854,9 @@ class RepoApp(App[None]):
             missing = [n for n in names if st.branch(n) is None]
             if missing:
                 self.notify(f"No local branch {', '.join(missing)}: saved anyway", severity="warning")
-            self._save_setting(("repos", st.name, "keep_branches"), names or None)
+            *moved, last = ops.keep_settings(self.cfg, st, names)
+            if all(self._save_setting(*change, rescan=False, quiet=True) for change in moved):
+                self._save_setting(*last)
         elif choice == "group":
             hint = "Leave empty for the automatic group."
             group = await self.push_screen_wait(PromptScreen(f"Group for {st.name}", st.group, hint))
@@ -878,7 +880,7 @@ class RepoApp(App[None]):
         if not quiet:
             self.notify(f"Saved to {path}")
         if rescan:
-            self.load_everything()
+            self.load_everything(wait=True)
         return True
 
     def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
@@ -1176,10 +1178,14 @@ class RepoApp(App[None]):
             paths = [st.path]
         await self.wb.batch(label, worker, paths)
 
+    def _open_path(self, path: Path) -> None:
+        if error := proc.open_path(path):
+            self.notify(error, severity="error")
+
     def action_open_files(self) -> None:
         st = self._selected_repo()
         if st:
-            proc.open_path(st.path)
+            self._open_path(st.path)
 
     def action_open_terminal(self) -> None:
         st = self._selected_repo()
@@ -1409,7 +1415,7 @@ class RepoApp(App[None]):
     def action_open_folder(self, which: str) -> None:
         folder = config.config_path().parent if which == "config" else config.cache_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        proc.open_path(folder)
+        self._open_path(folder)
 
     def action_open_web(self) -> None:
         review = self._selected_review()

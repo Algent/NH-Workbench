@@ -80,7 +80,8 @@ def _claude(root: Path, memory: bool) -> list[str]:
     changed = []
     settings = home / "settings.json"
     data = _read_json(settings)
-    dirs = data.setdefault("permissions", {}).setdefault("additionalDirectories", [])
+    data["permissions"] = data.get("permissions") or {}
+    dirs = data["permissions"]["additionalDirectories"] = data["permissions"].get("additionalDirectories") or []
     if not any(Path(d).expanduser().resolve() == root for d in dirs if isinstance(d, str)):
         dirs.append(root.as_posix())
         _write_json(settings, data)

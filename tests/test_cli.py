@@ -63,3 +63,32 @@ def test_pack_compares_with_the_build_asked_for(sandbox, monkeypatch):
     assert "Moved" in out and "Release (2.9.0)" not in out
     assert run("pack", "--compare", "none", "--changed").exit_code == 2
     assert "Experimental (#144, 11d)" in run("status", "--compare", "experimental").output
+
+
+def test_prs_of_the_pack_without_pack_data(sandbox, monkeypatch):
+    async def no_pack(cfg, force=False):
+        raise pack.PackError("Could not download the pack data")
+
+    async def mine():
+        return [], None
+
+    monkeypatch.setattr(github, "fetch_mine", mine)
+    monkeypatch.setattr(pack, "load", no_pack)
+    res = CliRunner().invoke(app, ["--root", str(sandbox.root), "prs", "--mine", "--pack"])
+    assert res.exit_code == 1 and "Could not download" in res.output
+
+
+def test_cleanup_logs_how_to_undo(sandbox, monkeypatch):
+    from nh_workbench import config
+    from nh_workbench.models import PrInfo
+
+    sandbox.git(sandbox.work, "branch", "done")
+    tip = sandbox.sha(sandbox.work, "done")
+
+    async def merged(states, **_):
+        return github.PrData(prs={(str(sandbox.work), "done"): PrInfo(1, "MERGED", False, None, None, tip, "", "")})
+
+    monkeypatch.setattr(github, "fetch_prs", merged)
+    res = CliRunner().invoke(app, ["--root", str(sandbox.root), "branches", "--cleanup"], input="y\n")
+    assert res.exit_code == 0 and "Deleted 1 branches" in res.output, res.output
+    assert f"branch done {tip}" in (config.cache_dir() / "deleted-branches.log").read_text("utf-8")

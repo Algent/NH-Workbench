@@ -107,3 +107,13 @@ async def test_opencode_version_one_and_jsonc(home, monkeypatch):
     lines = await mirror_agents.setup_many(root, ["opencode", "codex"])
     assert lines[0][0] == "red" and "comments" in lines[0][1]
     assert lines[1][0] == "green" and lines[1][1].startswith("Codex: pointed")
+
+
+async def test_claude_settings_with_empty_permissions(home):
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    for empty in ({"permissions": None}, {"permissions": {"additionalDirectories": None}}):
+        settings.write_text(json.dumps(empty))
+        await mirror_agents.setup(home / "mirror", "claude")
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        assert data["permissions"]["additionalDirectories"] == [(home / "mirror").resolve().as_posix()]

@@ -12,7 +12,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 from rich.text import Text
 from sparknh_reader.cli import reports as spark_reports
 
-from . import config, github, mirror, mirror_extra, ops, pack, render
+from . import config, github, mirror, mirror_extra, ops, pack, render, views
 from .config import Config
 from .models import PackInfo, RepoState
 
@@ -175,7 +175,11 @@ def prs(
         slugs = ops.local_slugs(states)
         if in_pack:
             with err.status("Loading pack data..."):
-                info = asyncio.run(_load_info(cfg))
+                try:
+                    info = asyncio.run(_load_info(cfg))
+                except pack.PackError as e:
+                    err.print(f"[bold red]{e}")
+                    raise typer.Exit(1) from e
             pack.link_local(info.entries, states)
             pack_slugs = pack.pack_slugs(info.entries)
     if wanted:
@@ -201,9 +205,9 @@ def prs(
     out.print(f"\n[dim]{shown} PRs")
 
 
-async def _with_prs(states: list[RepoState]) -> None:
+async def _with_prs(states: list[RepoState], org: str) -> None:
     with err.status("Asking GitHub about branches..."):
-        data = await github.fetch_prs(states)
+        data = await github.fetch_prs(states, org=org)
     github.attach(states, data)
     if data.error:
         err.print(f"[yellow]PR status unavailable: {data.error}")
@@ -287,7 +291,7 @@ def branches(
 
     async def collect() -> tuple[list[RepoState], list, list]:
         states = await _each(cfg, "Scanning", lambda p: ops.scan_repo(cfg, p))
-        await _with_prs(states)
+        await _with_prs(states, cfg.org)
         safe, unpushed = await ops.cleanup_candidates(states) if cleanup else ([], [])
         return states, safe, unpushed
 
@@ -317,7 +321,8 @@ def branches(
         raise typer.Exit(0)
 
     report = asyncio.run(ops.cleanup(safe))
-    out.print(f"[green]Deleted {report.branches} branches and {report.remotes} remotes.[/] To undo:")
+    note, _ = views.finish_cleanup(report)
+    out.print(f"[green]{note}", soft_wrap=True)
     for line in report.restore:
         out.print(f"  [dim]{line}", soft_wrap=True)
     for line in report.failed:
@@ -331,7 +336,7 @@ def to_main(ctx: typer.Context) -> None:
 
     async def collect() -> list[RepoState]:
         states = await _each(cfg, "Scanning", lambda p: ops.scan_repo(cfg, p))
-        await _with_prs(states)
+        await _with_prs(states, cfg.org)
         return ops.to_main_candidates(states)
 
     candidates = asyncio.run(collect())
@@ -354,7 +359,7 @@ def to_main(ctx: typer.Context) -> None:
 
 async def _load_pack(cfg: Config, refresh: bool) -> tuple[PackInfo, list[RepoState]]:
     states = await _each(cfg, "Scanning", lambda p: ops.scan_repo(cfg, p))
-    await _with_prs(states)  # canonical names, so renamed repos still match
+    await _with_prs(states, cfg.org)  # canonical names, so renamed repos still match
     return await _attach_pack(cfg, states, refresh), states
 
 

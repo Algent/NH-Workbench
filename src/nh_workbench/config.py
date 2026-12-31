@@ -1,6 +1,7 @@
 import os
 import shutil
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -186,12 +187,15 @@ def load(root: Path | None = None, path: Path | None = None) -> Config:
     if path.is_file():
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, OSError) as e:
+        except (OSError, ValueError) as e:  # not TOML, or not UTF-8
             raise ConfigError(f'Could not read config "{path}": {e}') from e
 
     sources = {k.lower(): v for k, v in _shipped_sources().items()}
-    sources.update({k.lower(): v for k, v in data.get("pack", {}).get("sources", {}).items()})
     try:
+        for name, source in data.get("pack", {}).get("sources", {}).items():
+            if not isinstance(source, dict):
+                raise ValueError(f'pack.sources.{name} must be a table, like {{ repo = "owner/name" }}')
+            sources[name.lower()] = source
         return Config(
             root=Path(root or data.get("root") or Path.home() / "IdeaProjects").expanduser(),
             mirror_root=Path(m).expanduser() if (m := data.get("mirror_root")) else None,
@@ -214,31 +218,46 @@ def load(root: Path | None = None, path: Path | None = None) -> Config:
             repos={k.lower(): _repo_config(v) for k, v in data.get("repos", {}).items()},
             sources=sources,
         )
-    except (TypeError, ValueError) as e:
+    except (AttributeError, TypeError, ValueError) as e:
         raise ConfigError(f'Invalid config "{path}": {e}') from e
+
+
+def _set(table, keys: tuple[str, ...], value: str | bool | int | list | None, new_table: Callable) -> None:
+    for wanted in keys[:-1]:
+        # Repo names are matched without regard to case, so reuse the spelling already in the file.
+        key = next((k for k in table if k.lower() == wanted.lower()), wanted)
+        if key not in table:
+            table[key] = new_table()
+        table = table[key]
+    if value is None:
+        table.pop(keys[-1], None)
+    else:
+        table[keys[-1]] = value
 
 
 def save_setting(keys: tuple[str, ...], value: str | bool | int | list | None, path: Path | None = None) -> Path:
     """Set (or with None, remove) one value in the config file, keeping its comments and layout."""
     path = path or config_path()
     try:
-        doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.is_file() else tomlkit.document()
-    except (tomlkit.exceptions.TOMLKitError, OSError) as e:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        doc, expected = tomlkit.parse(text), tomllib.loads(text)
+    except (OSError, ValueError) as e:
         raise ConfigError(f'Could not read config "{path}": {e}') from e
-    table = doc
-    for wanted in keys[:-1]:
-        # Repo names are matched without regard to case, so reuse the spelling already in the file.
-        key = next((k for k in table if k.lower() == wanted.lower()), wanted)
-        if key not in table:
-            table[key] = tomlkit.table()
-        table = table[key]
-    if value is None:
-        table.pop(keys[-1], None)
-    else:
-        table[keys[-1]] = value
+    try:
+        _set(doc, keys, value, tomlkit.table)
+        _set(expected, keys, value, dict)
+        new = tomlkit.dumps(doc)
+        same = tomllib.loads(new) == expected
+    except (AttributeError, TypeError, ValueError, tomlkit.exceptions.TOMLKitError):
+        same = False
+    if not same:  # dotted keys and inline tables: tomlkit can put the value, or those after it, in another table
+        raise ConfigError(f'Not saved: "{path}" is written in a way the tool cannot edit. Set {".".join(keys)} by hand')
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+        target = path.resolve()  # the file itself, should path be a link to it
+        tmp = target.with_name(target.name + ".new")
+        tmp.write_text(new, encoding="utf-8")
+        tmp.replace(target)
     except OSError as e:
         raise ConfigError(f'Could not write config "{path}": {e}') from e
     return path

@@ -5,6 +5,7 @@ background thread; results come back to the Qt thread through a signal. Cells an
 views.py and render.py, turned into HTML, so both UIs show the same thing from one place.
 """
 
+import asyncio
 import concurrent.futures
 import html
 import io
@@ -758,7 +759,7 @@ class ConfirmDialog(QDialog):
 class KeepDialog(QDialog):
     """Tick the branches of a repo that the cleanup must never delete."""
 
-    def __init__(self, parent: QWidget, st: RepoState, kept: tuple[str, ...]) -> None:
+    def __init__(self, parent: QWidget, st: RepoState, kept: list[str]) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Protect branches of {st.name}")
         self.resize(460, 380)
@@ -848,6 +849,7 @@ class MainWindow(QMainWindow):
 
     def _build(self) -> None:
         self.running = ""  # label of the batch in progress
+        self.rescan_next = False  # the repos, or their settings, changed during it
         self.progress_text = ""  # what the progress put in the status bar, replaced when it ends
         self.progress_done = 0
         # Repos scanned since they were last shown: hundreds come in within seconds, and each repaint takes a while.
@@ -1063,8 +1065,18 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.spark_window is not None:  # a window of its own: it would outlive the loop it runs on
             self.spark_window.close()
+        if not self.loop.stopping:  # not closed before
+            self.hide()
+            self.loop.submit(self._end_work()).result()
         self.loop.stop()
         super().closeEvent(event)
+
+    async def _end_work(self) -> None:
+        """Cancel what runs, but let git finish what it is writing: killed halfway it leaves the checkout stuck."""
+        for task in self.loop.tasks - {asyncio.current_task()}:
+            task.cancel()
+        while proc.writing:
+            await asyncio.sleep(0.05)
 
     # --- results coming in
 
@@ -1123,6 +1135,9 @@ class MainWindow(QMainWindow):
             self.progress_text = ""
             if self._view() == "tools":  # what a tool would act on may have changed
                 self._update_detail()
+            if self.rescan_next:
+                self.rescan_next = False
+                self._rescan()
             return
         self.progress_done = done
         if done and self.progress_text == f"{label}..." and self.progress.maximum() == total:
@@ -1428,7 +1443,10 @@ class MainWindow(QMainWindow):
             self._apply_keys()
             self._update_detail()
         if any(keys[0] in ("root", "repos") for keys, _ in changes):  # other repos, or other settings for them
-            self._rescan()
+            if self.running:
+                self.rescan_next = True
+            else:
+                self._rescan()
         elif any(keys == ("compare",) for keys, _ in changes):
             self.run(self.wb.compare())
         if any(keys == ("spark_reader",) for keys, _ in changes):
@@ -1713,9 +1731,10 @@ class MainWindow(QMainWindow):
         """The repo menu entries that change the config file for one repo."""
         repo = self.cfg.repo(st.name)
         if action_id == "keep":
-            dialog = KeepDialog(self, st, repo.keep_branches)
-            if dialog.exec() and dialog.chosen() != list(repo.keep_branches):
-                self.apply_settings([(("repos", st.name, "keep_branches"), dialog.chosen() or None)])
+            kept = ops.kept_branches(self.cfg, st)
+            dialog = KeepDialog(self, st, kept)
+            if dialog.exec() and sorted(dialog.chosen()) != sorted(kept):
+                self.apply_settings(ops.keep_settings(self.cfg, st, dialog.chosen()))
         elif action_id == "main_branch":
             current = repo.tracked_branch or ""
             names = ["", *(b.name for b in st.branches)]
@@ -1863,7 +1882,8 @@ class MainWindow(QMainWindow):
         elif action_id == "repo_page":
             webbrowser.open(views.repo_page(st))
         elif action_id == "folder":
-            proc.open_path(st.path)
+            if error := proc.open_path(st.path):
+                self._notify(error, True)
         elif action_id == "terminal":
             try:
                 proc.open_terminal(st.path)
@@ -1948,9 +1968,10 @@ def run(cfg: Config, root_override: Path | None = None, verbose: bool = False) -
         folder = ask_root(cfg.root)
         if not folder:
             return 1
-        cfg.root = folder
+        cfg.root = root_override = folder
         try:
             config.save_setting(("root",), str(folder))
+            root_override = None  # in the config file from now on
         except config.ConfigError as e:
             QMessageBox.warning(None, "NH Workbench", f"Could not save the folder, it is asked again next time: {e}")
     window = MainWindow(cfg, root_override)

@@ -8,15 +8,25 @@ from .config import Config
 from .models import Branch, CloneJob, Outcome, PrHead, Remote, RepoState
 
 
+def _is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def _subdirs(folder: Path) -> list[Path]:
     try:
-        return [p for p in folder.iterdir() if p.is_dir()]
+        return [p for p in folder.iterdir() if _is_dir(p)]
     except OSError:  # missing or unreadable: nothing to list
         return []
 
 
 def _is_repo(path: Path) -> bool:
-    return (path / ".git").exists()
+    try:
+        return (path / ".git").exists()
+    except OSError:  # not ours to read, like lost+found
+        return False
 
 
 def discover(cfg: Config) -> list[Path]:
@@ -26,6 +36,8 @@ def discover(cfg: Config) -> list[Path]:
     """
     found = []
     for child in _subdirs(cfg.root):
+        if child == cfg.mirror_root:
+            continue  # the source mirror's repos are not to work in
         if _is_repo(child):
             found.append(child)
         elif not child.name.startswith("."):
@@ -63,11 +75,27 @@ async def run_all[T, R](
     return list(await asyncio.gather(*(one(i) for i in items)))
 
 
+def tree_names(st: RepoState) -> list[str]:
+    """Folder names of all the working trees of a repo, the main one first: they share their branches."""
+    return list(dict.fromkeys([st.repo_root.name, st.name, *(w.path.name for w in st.worktrees)]))
+
+
+def kept_branches(cfg: Config, st: RepoState) -> list[str]:
+    """Branches protected from the cleanup, whichever working tree of the repo they were protected from."""
+    return list(dict.fromkeys(b for name in tree_names(st) for b in cfg.repo(name).keep_branches))
+
+
+def keep_settings(cfg: Config, st: RepoState, branches: list[str]) -> list[tuple[tuple[str, ...], list[str] | None]]:
+    """The settings to save for protecting these branches of a repo and no other: all under its main folder."""
+    main, *others = tree_names(st)
+    moved = [(("repos", name, "keep_branches"), None) for name in others if cfg.repo(name).keep_branches]
+    return [*moved, (("repos", main, "keep_branches"), branches or None)]
+
+
 async def scan_repo(cfg: Config, path: Path) -> RepoState:
     st = await git.read_state(path, cfg.repo(path.name).tracked_branch, cfg.slug_branches)
     st.group = group_of(cfg, st)
-    # Worktrees share their branches with the main checkout, so its protections apply too.
-    keep = set(cfg.repo(path.name).keep_branches) | set(cfg.repo(st.repo_root.name).keep_branches)
+    keep = kept_branches(cfg, st)
     for br in st.branches:
         br.keep = br.name in keep
     return st
@@ -157,8 +185,22 @@ def to_main_candidates(states: Iterable[RepoState]) -> list[RepoState]:
     ]
 
 
+async def _rescan(cfg: Config, st: RepoState) -> RepoState:
+    """The repo as it is now: files can have changed since the last scan."""
+    new = await scan_repo(cfg, st.path)
+    new.canonical = st.canonical
+    return new
+
+
 async def to_main(cfg: Config, st: RepoState) -> RepoState:
     """Check out the main branch, then fetch and fast-forward it. The old branch is left for cleanup."""
+    now = await _rescan(cfg, st)
+    if now.error:
+        return now
+    if now.dirty or now.head != st.head:
+        why = "uncommitted changes" if now.dirty else f"now on {now.head or 'a detached HEAD'}"
+        now.note = Outcome("failed", f"{why}, not switched")
+        return now
     res = await git.switch(st.path, st.tracked)
     if not res.ok:
         new = await scan_repo(cfg, st.path)
@@ -277,6 +319,9 @@ async def checkout_pr(cfg: Config, st: RepoState, head: PrHead) -> RepoState:
         new.note = Outcome(kind, text)
         return new
 
+    st = await _rescan(cfg, st)
+    if st.error:
+        return st
     if st.dirty:
         return await finish("failed", "uncommitted changes, PR not checked out")
     pr_name = f"PR-{head.number}"
@@ -347,7 +392,7 @@ async def cleanup_candidates(
     """
     states = list(states)
     switchable = {st.path for st in to_main_candidates(states)} if parked else set()
-    merged = []
+    merged, seen = [], set()
     for st in states:
         for br in st.branches:
             pr = br.pr
@@ -355,7 +400,9 @@ async def cleanup_candidates(
             in_use = current or br.name == st.tracked or st.checked_out_elsewhere(br.name)
             if in_use or br.keep or not pr or pr.state != "MERGED":
                 continue
-            merged.append((st, br))
+            if (key := (st.repo_root, br.name)) not in seen:  # its worktrees have the same branches
+                seen.add(key)
+                merged.append((st, br))
 
     async def extra_commits(item: tuple[RepoState, Branch]) -> int | None:
         st, br = item

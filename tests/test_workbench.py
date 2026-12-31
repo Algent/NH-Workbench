@@ -12,12 +12,12 @@ def make(sandbox, monkeypatch, answer: asyncio.Event, entries=()):
     steps: list[tuple[str, int, int]] = []
     notes: list[str] = []
 
-    async def fetch_prs(states, on_step=None):
+    async def fetch_prs(states, on_step=None, org=""):
         on_step(0, 1)
         await answer.wait()
         on_step(1, 1)
         merged = PrInfo(1, "MERGED", False, None, None, tip, "", "")
-        return github.PrData(prs={("repo", "done"): merged, ("repo", "too"): merged})
+        return github.PrData(prs={(str(sandbox.work), "done"): merged, (str(sandbox.work), "too"): merged})
 
     async def nothing(*_):
         return [], None
@@ -247,3 +247,66 @@ async def test_missing_gh_is_told_once(sandbox, monkeypatch):
     monkeypatch.setattr(github, "fetch_mine", works)  # fixed since: the tabs stop saying so
     await wb._load_mine()
     assert wb.gh_problem == ""
+
+
+async def test_a_load_replaced_by_another_ends_first(sandbox, monkeypatch):
+    answer = asyncio.Event()
+    answer.set()
+    wb, steps, notes = make(sandbox, monkeypatch, answer)
+    scan, started, go = ops.scan_repo, [], asyncio.Event()
+
+    async def slow(cfg, path):
+        started.append(path)
+        try:
+            await go.wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.1)  # git is given the time to end
+            raise
+        return await scan(cfg, path)
+
+    monkeypatch.setattr(ops, "scan_repo", slow)
+    first = asyncio.create_task(wb.load())
+    await until(lambda: started)
+    first.cancel()  # as the terminal UI does for a second r
+    second = asyncio.create_task(wb.load())
+    go.set()
+    await asyncio.wait_for(second, 20)
+    assert wb.states and wb.prs_loaded.is_set() and notes == []
+    assert steps[-1] == ("", 0, 0)
+
+
+async def test_a_load_can_wait_for_the_batch_in_progress(sandbox, monkeypatch):
+    answer, go = asyncio.Event(), asyncio.Event()
+    answer.set()
+    wb, _, notes = make(sandbox, monkeypatch, answer)
+
+    async def worker(path):
+        await go.wait()
+        return await ops.scan_repo(sandbox.cfg, path)
+
+    batch = asyncio.create_task(wb.batch("Fetching", worker, [sandbox.work]))
+    await until(lambda: wb.busy)
+    load = asyncio.create_task(wb.load(wait=True))
+    await asyncio.sleep(0.15)
+    go.set()
+    await asyncio.wait_for(asyncio.gather(batch, load), 20)
+    assert notes == [] and wb.states
+
+
+async def test_the_progress_ends_when_the_pack_data_comes_last(sandbox, monkeypatch):
+    answer, pack_data = asyncio.Event(), asyncio.Event()
+    answer.set()
+    sandbox.git(sandbox.root, "clone", "-q", str(sandbox.origin), str(sandbox.root / "second"))
+    wb, steps, _ = make(sandbox, monkeypatch, answer)
+    load_pack = pack.load
+
+    async def late(cfg, force=False):
+        await pack_data.wait()
+        return await load_pack(cfg, force)
+
+    monkeypatch.setattr(pack, "load", late)
+    load = asyncio.create_task(wb.load())
+    await until(lambda: ("Asking GitHub about PRs", 1, 1) in steps and not wb.depth and wb.prs_loads == 1)
+    pack_data.set()
+    await asyncio.wait_for(load, 20)
+    assert ("Counting commits since the pack", 2, 2) in steps and steps[-1] == ("", 0, 0)

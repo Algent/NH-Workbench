@@ -138,7 +138,12 @@ def test_check_root_protects_work(tmp_path):
     with pytest.raises(mirror.MirrorError, match="--adopt"):
         mirror.check_root(work, tmp_path / "other")
     mirror.check_root(work, tmp_path / "other", adopt=True)
-    (work / mirror.INDEX_JSON).write_text("{}", encoding="utf-8")
+    for other in ("{}", "[]", '{"repos": []}'):  # someone else's repos.json
+        (work / mirror.INDEX_JSON).write_text(other, encoding="utf-8")
+        with pytest.raises(mirror.MirrorError, match="--adopt"):
+            mirror.check_root(work, tmp_path / "other")
+    index = '{"synced": "2026-01-01T00:00:00+00:00", "repos": []}'
+    (work / mirror.INDEX_JSON).write_text(index, encoding="utf-8")
     mirror.check_root(work, tmp_path / "other")
     mirror.check_root(tmp_path / "new", work)
 
@@ -274,3 +279,16 @@ async def test_a_stopped_sync_leaves_the_rest_for_the_next_one(remote, monkeypat
     entries.pop(0)  # Mod left the daily: a stopped sync neither moves it away nor rewrites the index
     await mirror.run_sync(cfg, remote.mirror, opts, stop=stop)
     assert (remote.mirror / "Mod").is_dir() and (remote.mirror / mirror.INDEX_JSON).read_text("utf-8") == before
+
+
+async def test_the_guard_leaves_a_shared_hooks_folder_alone(remote, tmp_path):
+    shared = tmp_path / "my-hooks"
+    shared.mkdir()
+    (shared / "pre-commit").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
+    remote.git(remote.root, "config", "--global", "core.hooksPath", shared.as_posix())
+    for _ in range(2):  # cloned, then updated
+        await mirror.sync([entry("Mod")], remote.mirror)
+        assert (shared / "pre-commit").read_text("utf-8") == "#!/bin/sh\nexit 0\n"
+    repo = remote.mirror / "Mod"
+    assert (repo / ".git" / "hooks" / "pre-commit").read_text("utf-8") == mirror.HOOK
+    assert remote.git(repo, "rev-parse", "--git-path", "hooks") == ".git/hooks"

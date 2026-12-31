@@ -605,7 +605,10 @@ async def update_tool(cfg: Config, st: RepoState | None) -> tuple[RepoState | No
         return st, "", False
     subjects = await git.subjects_between(path, st.tracked, f"{st.tracked}@{{u}}") or []
     relock = (
-        tool_behind(st) > 0 and await spark_update.only_lock_changed(path) and await spark_update.restore_lock(path)
+        tool_behind(st) > 0
+        and not st.off_main  # the pull leaves the files of another branch alone
+        and await spark_update.only_lock_changed(path)
+        and await spark_update.restore_lock(path)
     )
     new = await ops.pull_repo(cfg, path)
     if relock:

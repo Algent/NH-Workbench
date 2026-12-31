@@ -207,3 +207,13 @@ async def test_manifests_up_to_2_8_4_list_names(source):
     assert data.releases == [n for n in RELEASES if n != "2.9.9"]
     assert data.manifest("2.8.4")["github_mods"] == {"GT5-Unofficial": {"version": "5.08"}}
     assert data.manifest("daily")["external_mods"] == {"Thaumcraft": {"version": "4.2.3.5", "side": "BOTH"}}
+
+
+async def test_a_build_with_an_unknown_format_is_left_out(source, cfg):
+    source.manifest("experimental", {"gt5-unofficial": "7"}, schema=9)
+    source.manifest("2.9.3", {"gt5-unofficial": "5.09"}, schema=9)
+    source.commit()
+    info = await pack.load(cfg, force=True)
+    assert gt5(info) == "5.10" and "Could not read the versions of 2.9.3" in info.warning
+    names = [b.name for b in info.builds]
+    assert "2.9.0-RC-2" in names and not {"experimental", "2.9.3"} & set(names)

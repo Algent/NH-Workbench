@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import time
 
 import pytest
 
@@ -85,3 +86,46 @@ def test_terminal_command_per_platform(tmp_path, monkeypatch):
     assert proc.terminal_command(tmp_path) == ["konsole"]
     monkeypatch.setenv("TERMINAL", "kitty --single-instance")
     assert proc.terminal_command(tmp_path) == ["kitty", "--single-instance"]
+
+
+@pytest.mark.parametrize(
+    ("err", "message"),
+    [
+        (
+            "error: Your local changes would be overwritten:\n\ta.txt\nPlease commit them.\nAborting\n",
+            "error: Your local",
+        ),
+        (
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\n"
+            "Please make sure you have the correct access rights\nand the repository exists.\n",
+            "git@github.com: Permission denied",
+        ),
+        ("gh: something\nlast line\n", "last line"),
+    ],
+)
+def test_message_is_the_reason(err, message):
+    assert proc.Result(1, "", err).message.startswith(message)
+
+
+def test_open_path_says_why_it_failed(tmp_path, monkeypatch):
+    def missing(*_):
+        raise FileNotFoundError(2, "No such file")
+
+    monkeypatch.setattr(proc.os, "startfile", missing, raising=False)
+    monkeypatch.setattr(proc, "launch", missing)
+    assert "No such file" in proc.open_path(tmp_path / "gone")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd only")
+def test_scripts_start_with_spaces_in_both_paths(tmp_path):
+    script, folder = tmp_path / "my tools" / "idea.cmd", tmp_path / "my repos" / "A & B"
+    script.parent.mkdir()
+    folder.mkdir(parents=True)
+    script.write_text('@echo off\r\n>"%~dp0opened.txt" echo "%~1"\r\n', encoding="ascii")
+    proc.launch(str(script), str(folder))
+    opened = script.parent / "opened.txt"
+    for _ in range(100):
+        if opened.exists() and opened.read_text().strip():
+            break
+        time.sleep(0.05)
+    assert opened.read_text().strip() == f'"{folder}"'

@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import http.client
 import re
 import urllib.request
 from collections.abc import Iterable
@@ -157,7 +158,7 @@ def download_file(url: str, dest: Path, sha256: str = "") -> str:
             return "not the file DreamAssemblerXXL lists (its checksum differs)"
         tmp.write_bytes(content)
         tmp.replace(dest)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:  # the last: cut off halfway
         tmp.unlink(missing_ok=True)
         return str(e)
     return "downloaded"
@@ -186,25 +187,25 @@ async def _no_jar() -> str:
 
 
 def link_local(entries: Iterable[PackEntry], states: Iterable[RepoState]) -> None:
-    """Match pack mods to local checkouts by repository, and copy their versions onto the checkouts."""
-    states = list(states)
-    by_key: dict[str, RepoState] = {}
+    """Match pack mods to local checkouts by repository, and copy their versions onto the checkouts: worktrees and
+    second clones get them too. The mod's own checkout (entry.local) is a main one when there is one."""
+    entries = list(entries)
+    known = {e.key for e in entries if e.key}
+    by_key: dict[str, list[tuple[tuple, RepoState]]] = {}
     for st in states:
         st.daily = st.release = st.compared = st.pack_repo = ""
         renamed = f"github.com/{st.canonical}".lower() if st.canonical else None
-        for key in (git.remote_key(st.origin.url) if st.origin else None, renamed):
-            if key:
-                by_key[key] = st
-    # Then the other remotes, for forks kept only to push branches towards an upstream. Origins win.
-    for st in states:
-        for remote in st.remotes.values():
-            key = git.remote_key(remote.url)
-            if key:
-                by_key.setdefault(key, st)
+        own = {git.remote_key(st.origin.url) if st.origin else None, renamed} & known
+        # Else the other remotes, for forks kept only to push branches towards an upstream.
+        found = own or {git.remote_key(r.url) for r in st.remotes.values()} & known
+        for key in found:
+            other_name = st.name.lower() != key.rpartition("/")[2]
+            by_key.setdefault(key, []).append(((not own, st.worktree_of is not None, other_name), st))
     for entry in entries:
-        entry.local = by_key.get(entry.key or "")
-        if entry.local:
-            st = entry.local
+        matches = sorted(by_key.get(entry.key or "", []), key=lambda m: m[0])
+        matches = [m for m in matches if m[0][0] == matches[0][0][0]]  # a fork only when there is no clone of its own
+        entry.local = matches[0][1] if matches else None
+        for _, st in matches:
             st.daily, st.release, st.compared = entry.version, entry.release_version, entry.compared
             st.pack_repo = entry.repo or ""
 
@@ -222,7 +223,11 @@ def _builds(data: daxxl.Data) -> list[Build]:
     names += sorted((n for n in data.releases if _VERSION.match(n)), key=_version_key, reverse=True)
     builds = []
     for name in names:
-        manifest, number = data.manifest(name), data.counters.get(name, {}).get("latest_successful")
+        try:
+            manifest = data.manifest(name)
+        except daxxl.FormatError:
+            continue  # nothing to compare with
+        number = data.counters.get(name, {}).get("latest_successful")
         builds.append(Build(name, manifest.get("config", ""), _when(manifest.get("last_updated")), number))
     return builds
 
@@ -238,9 +243,12 @@ async def load(cfg: Config, force: bool = False) -> PackInfo:
     data = await daxxl.load((name for name, source in cfg.sources.items() if source.get("closed")), force)
     _drop_old_cache(cache_dir())
     daily, counters = data.manifest("daily"), data.counters.get("daily", {})
-    name = latest_release(data.releases)
-    release = data.manifest(name) if name else {}
     builds, warning = _builds(data), data.warning
+    name, release = latest_release(data.releases), {}
+    try:
+        release = data.manifest(name) if name else {}
+    except daxxl.FormatError as e:
+        warning = "\n".join(filter(None, (warning, f"Could not read the versions of {name}: {e}")))
     hidden = cfg.compare == "none"
     build = next((b for b in builds if b.name.lower() == cfg.compare.lower()), None)
     if build is None and not hidden and cfg.compare != "release":

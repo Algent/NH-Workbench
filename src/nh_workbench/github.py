@@ -23,7 +23,7 @@ _AT_ONCE = 16  # requests: more start a gh process each and risk GitHub's limit
 
 @dataclass(frozen=True)
 class Lookup:
-    repo: str  # local repo name
+    repo: str  # folder of the local repo
     branch: str
     sha: str
     number: int | None = None
@@ -33,32 +33,45 @@ class Lookup:
 
 @dataclass
 class PrData:
-    prs: dict[tuple[str, str], PrInfo] = field(default_factory=dict)
-    canonical: dict[str, str] = field(default_factory=dict)
+    prs: dict[tuple[str, str], PrInfo] = field(default_factory=dict)  # by folder (two can share a name) and branch
+    canonical: dict[str, str] = field(default_factory=dict)  # by folder
     error: str | None = None
     rank: dict[tuple[str, str], tuple] = field(default_factory=dict)  # how well each kept PR fits its branch
 
 
+def _pushed_as(st: RepoState, br: Branch) -> tuple[Remote | None, str]:
+    """The remote a branch is pushed to, and its name there. None when it tracks nothing, or only follows main."""
+    remote = st.remotes.get(st.remote_of(br) or "")
+    head = br.upstream[len(remote.name) + 1 :] if remote else br.name
+    if remote and remote == st.origin and head == st.tracked:  # made from origin/main, pushed without -u if at all
+        return None, br.name
+    return remote, head
+
+
 def lookup_for(st: RepoState, br: Branch) -> Lookup:
-    remote = st.remote_of(br)
+    where = str(st.path)
+    remote, head = _pushed_as(st, br)
     if remote:
-        head = br.upstream[len(remote) + 1 :]
-        return Lookup(st.name, br.name, br.sha, head=head, head_owner=st.remotes[remote].owner)
+        return Lookup(where, br.name, br.sha, head=head, head_owner=remote.owner)
     m = _PR_NUMBER.search(br.name)
     if m:
-        return Lookup(st.name, br.name, br.sha, number=int(m[1]))
-    return Lookup(st.name, br.name, br.sha, head=br.name, head_owner=st.origin.owner if st.origin else None)
+        return Lookup(where, br.name, br.sha, number=int(m[1]))
+    return Lookup(where, br.name, br.sha, head=head, head_owner=st.origin.owner if st.origin else None)
 
 
-def upstream_lookups(st: RepoState, base: Remote) -> list[Lookup]:
-    """Lookups for PRs opened from origin (a fork kept to push branches) against another remote's repo."""
+def upstream_lookups(st: RepoState, base: Remote, org: str = "") -> list[Lookup]:
+    """Lookups for PRs against another remote's repo: the ones opened from origin (a fork kept to push branches) and,
+    when that repo is the one origin was forked from, those of any other branch."""
     origin = st.origin
+    fork = org.lower() not in ("", (origin.owner or "").lower())
+    is_base = fork and ((base.owner or "").lower() == org.lower() or base.slug.lower() == st.pack_repo.lower())
     lookups = []
     for br in st.extra_branches:
-        remote = st.remote_of(br)
-        if remote in (None, origin.name):
-            head = br.upstream[len(remote) + 1 :] if remote else br.name
-            lookups.append(Lookup(st.name, br.name, br.sha, head=head, head_owner=origin.owner))
+        remote, head = _pushed_as(st, br)
+        if remote in (None, origin):
+            lookups.append(Lookup(str(st.path), br.name, br.sha, head=head, head_owner=origin.owner))
+        if is_base and (remote not in (None, origin) or (remote is None and _PR_NUMBER.search(br.name))):
+            lookups.append(lookup_for(st, br))
     return lookups
 
 
@@ -123,7 +136,7 @@ def parse_response(data: dict, repos: list[Target], into: PrData) -> None:
             continue
         primary = base is st.origin
         if primary:
-            into.canonical[st.name] = repo["nameWithOwner"]
+            into.canonical[str(st.path)] = repo["nameWithOwner"]
         for j, lk in enumerate(lookups):
             value = repo.get(f"p{j}")
             nodes = [value] if lk.number is not None else (value or {}).get("nodes") or []
@@ -133,12 +146,12 @@ def parse_response(data: dict, repos: list[Target], into: PrData) -> None:
             # A branch can have a PR in its own repo and one upstream: keep the one that fits it best.
             found = to_pr(node)
             rank = (found.head_sha == lk.sha, found.state == "OPEN", primary)
-            key = (st.name, lk.branch)
+            key = (lk.repo, lk.branch)
             if key not in into.prs or rank > into.rank[key]:
                 into.prs[key], into.rank[key] = found, rank
 
 
-def _chunks(states: Iterable[RepoState]) -> list[list[Target]]:
+def _chunks(states: Iterable[RepoState], org: str = "") -> list[list[Target]]:
     targets: list[Target] = []
     for st in states:
         if st.error or not st.origin or not st.origin.owner:
@@ -146,7 +159,7 @@ def _chunks(states: Iterable[RepoState]) -> list[list[Target]]:
         targets.append((st, [lookup_for(st, br) for br in st.extra_branches], st.origin))
         for remote in st.remotes.values():
             if remote.owner and remote.slug.lower() != st.origin.slug.lower():
-                lookups = upstream_lookups(st, remote)
+                lookups = upstream_lookups(st, remote, org)
                 if lookups:
                     targets.append((st, lookups, remote))
 
@@ -162,12 +175,14 @@ def _chunks(states: Iterable[RepoState]) -> list[list[Target]]:
     return chunks
 
 
-async def fetch_prs(states: Iterable[RepoState], on_step: Callable[[int, int], None] | None = None) -> PrData:
+async def fetch_prs(
+    states: Iterable[RepoState], on_step: Callable[[int, int], None] | None = None, org: str = ""
+) -> PrData:
     """Resolve PRs for every non-main local branch and each repo's canonical name, through the gh CLI.
 
-    on_step: requests answered so far, out of how many."""
+    on_step: requests answered so far, out of how many. org: where the PRs of forks go."""
     result = PrData()
-    chunks = _chunks(states)
+    chunks = _chunks(states, org)
     slots = asyncio.Semaphore(_AT_ONCE)
     done = answered = 0
     last_error = None
@@ -197,6 +212,8 @@ async def fetch_prs(states: Iterable[RepoState], on_step: Callable[[int, int], N
             result.error = error
         else:
             parse_response(data, chunk, result)
+            if error:
+                result.error = result.error or f"GitHub did not tell all: {error}"
     if failed and result.error not in SETUP_ERRORS:
         names = sorted(set(failed))
         shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
@@ -205,7 +222,8 @@ async def fetch_prs(states: Iterable[RepoState], on_step: Callable[[int, int], N
 
 
 async def _graphql(query: str, attempts: int = 2) -> tuple[dict | None, str | None]:
-    """Run a query through the gh CLI. Returns (data, None) or (None, why it failed)."""
+    """Run a query through the gh CLI. Returns (data, None) or (None, why it failed), or data with why some of it is
+    missing (no access)."""
     data, error = await _graphql_once(query)
     # Connections to GitHub drop now and then; one more try saves a whole batch of repos.
     if data is None and attempts > 1 and error not in SETUP_ERRORS:
@@ -234,7 +252,9 @@ async def _graphql_once(query: str) -> tuple[dict | None, str | None]:
     if not payload.get("data"):
         errors = payload.get("errors") or [{}]
         return None, errors[0].get("message") or payload.get("message") or res.message
-    return payload["data"], None
+    # A repo that is gone, or a PR that never was, is an answer too.
+    partial = [e for e in payload.get("errors") or [] if e.get("type") != "NOT_FOUND"]
+    return payload["data"], (partial[0].get("message") or "no access") if partial else None
 
 
 async def viewer() -> tuple[str | None, str | None]:
@@ -447,12 +467,12 @@ async def fetch_org(org: str) -> OrgPrs:
     Paging through one big search takes a minute, so it runs as one search per creation-date range, in parallel.
     """
     searches = [_search_all(f"org:{org} {r}", pages=20, fields=_ORG_FIELDS) for r in _created_ranges(date.today())]
-    *parts, (reviewed, _) = await asyncio.gather(
+    *parts, (reviewed, no_reviewed) = await asyncio.gather(
         *searches, _search_all(f"org:{org} reviewed-by:@me", pages=4, fields="url")
     )
     by_url = {n["url"]: n for found, _ in parts for n in found if n and n.get("url")}
     nodes = list(by_url.values())
-    error = next((e for _, e in parts if e), None)
+    error = next((e for _, e in parts if e), None) or no_reviewed
     urls = {n["url"] for n in reviewed if n and n.get("url")}
     result = OrgPrs(_org_items(nodes), urls, time.time(), error)
     if nodes and not error:
@@ -468,6 +488,6 @@ async def fetch_org(org: str) -> OrgPrs:
 
 def attach(states: Iterable[RepoState], data: PrData) -> None:
     for st in states:
-        st.canonical = data.canonical.get(st.name, st.canonical)
+        st.canonical = data.canonical.get(str(st.path), st.canonical)
         for br in st.branches:
-            br.pr = data.prs.get((st.name, br.name))
+            br.pr = data.prs.get((str(st.path), br.name))

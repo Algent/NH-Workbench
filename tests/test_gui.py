@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -662,7 +663,7 @@ def test_to_main_and_cleanup(window, sandbox, monkeypatch, tmp_path):
     async def merged(states, **_):
         data = github.PrData()
         for number, (name, tip) in enumerate(tips.items(), 1):
-            data.prs[("repo", name)] = PrInfo(number, "MERGED", False, None, None, tip, "", "")
+            data.prs[(str(sandbox.work), name)] = PrInfo(number, "MERGED", False, None, None, tip, "", "")
         return data
 
     monkeypatch.setattr(github, "fetch_prs", merged)
@@ -983,7 +984,7 @@ def test_buttons_work_while_github_answers(window, monkeypatch):
     loaded(window)
     answer = asyncio.Event()
 
-    async def slow(states, on_step=None):
+    async def slow(states, on_step=None, org=""):
         on_step(0, 3)
         await answer.wait()
         return github.PrData(error="no answer")
@@ -1060,3 +1061,39 @@ def test_pr_tabs_say_that_gh_is_missing(window, monkeypatch):
     wait_for(lambda: any("not installed" in text for _, text, _ in window.history) and not window.wb.depth)
     window._all_loaded(window.model.rows, [], {})
     assert "not installed" in window.detail.toPlainText() and "Check the setup" in window.detail.toPlainText()
+
+
+def test_another_folder_picked_during_a_batch_is_scanned_after_it(window, sandbox, monkeypatch, tmp_path):
+    monkeypatch.setattr(gui.config, "config_path", lambda: tmp_path / "config.toml")
+    loaded(window)
+    other = tmp_path / "other"
+    sandbox.git(tmp_path, "clone", "-q", str(sandbox.origin), str(other / "elsewhere"))
+
+    async def slow(cfg, path):
+        await asyncio.sleep(0.3)
+        return await ops.scan_repo(cfg, path)
+
+    window._operate("Fetching", slow)
+    assert window.apply_settings([(("root",), str(other))])
+    wait_for(lambda: [st.name for st in window.model.rows] == ["elsewhere"] and not window.running)
+
+
+def test_closing_lets_git_finish_what_it_writes(window, tmp_path):
+    from nh_workbench import proc
+
+    loaded(window)
+    ended, started = [], tmp_path / "started"
+
+    async def write(*_):
+        code = f"import time; open({str(started)!r}, 'w').close(); time.sleep(4)"  # longer than the loop's own grace
+        try:
+            await proc.run(sys.executable, "-c", code, writes=True)
+        finally:
+            ended.append(time.monotonic())
+
+    window.run(write())
+    wait_for(started.exists)
+    start = time.monotonic()
+    window.close()
+    assert ended and ended[0] - start > 2.5 and not proc.writing
+    window.close()  # nothing left to wait for

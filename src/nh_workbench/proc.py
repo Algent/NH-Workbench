@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 # Never block on a credential prompt, never take optional index locks (keeps out of the IDE's way).
 _ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_OPTIONAL_LOCKS": "0"}
+writing = 0  # commands that change a checkout, running now
 TIMED_OUT = 124  # the code of a process that run() killed for taking too long
 _FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
@@ -31,12 +32,31 @@ class Result:
 
     @property
     def message(self) -> str:
-        lines = (self.err or self.out).strip().splitlines()
-        return lines[-1].strip() if lines else f"exit code {self.code}"
+        lines = [s for line in (self.err or self.out).splitlines() if (s := line.strip())]
+        if not lines:
+            return f"exit code {self.code}"
+        # Git says why first, then what to do about it ("Aborting", "and the repository exists.").
+        i = next((i for i, line in enumerate(lines) if line.startswith(("fatal: ", "error: "))), len(lines) - 1)
+        if i and "Could not read from remote repository" in lines[i]:
+            i -= 1  # what ssh said
+        return lines[i]
 
 
-async def run(*args: str, cwd: Path | None = None, stdin: str | None = None, timeout: float = 120) -> Result:
+async def run(
+    *args: str, cwd: Path | None = None, stdin: str | None = None, timeout: float = 120, writes: bool = False
+) -> Result:
+    """writes: it changes a checkout, so it is left to finish when the caller is cancelled: killed halfway, git leaves
+    its lock and half the files behind."""
+    global writing
     log.debug("run %s (cwd=%s)", " ".join(args), cwd)
+    writing += writes
+    try:
+        return await _run(*args, cwd=cwd, stdin=stdin, timeout=timeout, writes=writes)
+    finally:
+        writing -= writes
+
+
+async def _run(*args: str, cwd: Path | None, stdin: str | None, timeout: float, writes: bool) -> Result:
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -60,6 +80,9 @@ async def run(*args: str, cwd: Path | None = None, stdin: str | None = None, tim
             await asyncio.wait_for(proc.wait(), 5)
         return Result(TIMED_OUT, "", f"timed out after {timeout:.0f}s")
     except asyncio.CancelledError:
+        if writes:
+            await _let_finish(proc, timeout)
+            raise
         # The caller gave up (a UI closing mid-fetch): stop the process instead of leaving it running, and wait
         # for it so its pipes close now rather than after the event loop is gone. Not for ever, should something
         # still hold the pipes: the cancelled task would never end and the loop never stop.
@@ -68,6 +91,16 @@ async def run(*args: str, cwd: Path | None = None, stdin: str | None = None, tim
             await asyncio.wait_for(asyncio.shield(proc.wait()), 2)
         raise
     return Result(proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+
+
+async def _let_finish(proc: asyncio.subprocess.Process, timeout: float) -> None:
+    """Wait for the process, reading what it writes so that it never blocks on it, even when cancelled again (a loop
+    that closes cancels all it has)."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while proc.returncode is None and (left := end - loop.time()) > 0:
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(proc.communicate(), left)
 
 
 async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
@@ -89,12 +122,16 @@ async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
         proc.kill()  # taskkill missing, or the group already gone
 
 
-def open_path(path: Path) -> None:
-    """Show a folder in the system file manager."""
-    if sys.platform == "win32":
-        os.startfile(path)
-    else:
-        launch("open" if sys.platform == "darwin" else "xdg-open", str(path))
+def open_path(path: Path) -> str:
+    """Show a folder in the system file manager. Returns why it could not, "" when it did."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            launch("open" if sys.platform == "darwin" else "xdg-open", str(path))
+    except OSError as e:
+        return f"Could not open {path}: {e.strerror or e}"
+    return ""
 
 
 # Tried in order on Linux after $TERMINAL; each starts in the folder it is started from.
@@ -140,9 +177,10 @@ def open_terminal(path: Path) -> None:
 
 def launch(*args: str) -> None:
     """Start a detached GUI program (IDE) without waiting for it."""
-    cmd = list(args)
+    cmd: list[str] | str = list(args)
     if sys.platform == "win32" and Path(args[0]).suffix.lower() in {".cmd", ".bat"}:
-        cmd = ["cmd", "/c", *args]
+        # As one text: cmd drops the first and the last quote of what follows /c when both paths have spaces.
+        cmd = 'cmd /s /c "' + " ".join(f'"{a}"' for a in args) + '"'
     log.debug("launch %s", cmd)
     subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_FLAGS

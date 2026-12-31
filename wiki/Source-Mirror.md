@@ -90,7 +90,7 @@ DreamAssemblerXXL gets them.
 Every repo gets a push URL that does not work and a `pre-commit` hook that refuses commits. Nothing stops someone
 from editing files, but the next sync puts them back.
 
-A folder that holds repos but was never synced as a mirror (it has no `repos.json`) is refused, since a sync would
+A folder that holds repos but was never synced as a mirror (it has no `repos.json` written by a sync) is refused, since a sync would
 reset them. Pass `--adopt` once to take over an existing copy.
 
 ## Files at the root
